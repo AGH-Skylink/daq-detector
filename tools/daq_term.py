@@ -17,6 +17,7 @@ Keys:
   w  start/stop WAV recording on the PC: one mono file per mic, recordings/usb_<time>/M1.wav .. M6.wav
      (16 bit, 48 kHz; lost blocks filled with zeros)
   l  start/stop the detection CSV on the PC (columns of the SD card CSV + pc_time_s)
+  o  oscilloscope window on/off (tools/scope.py, matplotlib): M1..M6 at 48 kHz, trigger, time base
   p  PC localization on/off
   g  session log on/off: recordings/pc_<time>/ with the results of all methods, TDOA, groups and M1..M6.wav
   r  SD recording on the ESP     i  identify (LED)     h  ESP help (output in the log)
@@ -156,6 +157,7 @@ class UsbStream:
         self.det_header = None       # header block as received
         self.error = None
         self.loc = None              # PcLocalizer (tools/pc_localize.py) or None
+        self.scope = None            # scope.Scope (key o) or None
         self.reset_counters()
 
     def reset_counters(self):
@@ -178,6 +180,7 @@ class UsbStream:
             self.check = None
             self.rate_hist = collections.deque(maxlen=20)   # (t, bytes_total)
             self.det_lines = 0           # CSV lines received
+            self.det_bad = 0             # text packets / lines rejected (cut, foreign text, wrong column count)
             self.det_voice = 0
             self.det_gaps = 0            # missing frames between consecutive lines
             self.det_last_frame = None
@@ -260,9 +263,37 @@ class UsbStream:
         self.csv_pending = False
         return f"CSV recording: {self.csv_name}"
 
+    def toggle_scope(self):
+        with self.lock:
+            if self.scope:
+                self.scope.close()
+                self.scope = None
+                return "scope off"
+            if not self.fmt:
+                return "scope: no audio yet (stream off?)"
+            try:
+                import matplotlib  # noqa: F401  (fail here, with a clear message, not in the window process)
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                from scope import Scope
+            except ImportError as e:
+                return f"scope needs matplotlib: py -m pip install matplotlib ({e})"
+            self.scope = Scope(self.fmt[0], self.fmt[1])
+            return "scope on (keys in the window: + - t a space)"
+
+    def scope_tick(self):
+        """Main loop: newest samples to the window; forget it when the user closed it."""
+        with self.lock:
+            if self.scope and not self.scope.alive():
+                self.scope = None
+            if self.scope and self.last_first_frame is not None:
+                self.scope.push(self.last_first_frame + self.last_frames)
+
     def close(self):
         self.running = False
         with self.lock:
+            if self.scope:
+                self.scope.close()
+                self.scope = None
             if self.wav:
                 self._close_wav()
             if self.csv:
@@ -310,10 +341,17 @@ class UsbStream:
                     self.bad_headers += 1
                     pos = idx + 1
                     continue
-                if n < end:
+                if n < end + 4:                  # wait for the next magic as well
                     del buf[:idx]
                     return
-                self._text(bytes(buf[idx + THDR.size:end]).decode("ascii", "replace"))
+                payload = bytes(buf[idx + THDR.size:end])
+                if buf[end:end + 4] not in (MAGIC, TMAGIC) or not all(32 <= b < 127 or b == 10 for b in payload):
+                    # cut by a short write, or other output (ESP ROM / watchdog messages) mixed into the stream
+                    self.bad_headers += 1
+                    self.det_bad += 1
+                    pos = idx + 4
+                    continue
+                self._text(payload.decode("ascii"))
                 pos = end
                 continue
             if n - idx < HDR.size:
@@ -352,7 +390,11 @@ class UsbStream:
         if self.det_columns is None:
             return
         line = text.rstrip("\n")
-        row = dict(zip(self.det_columns, line.split(",")))
+        fields = line.split(",")
+        if len(fields) != len(self.det_columns):
+            self.det_bad += 1
+            return
+        row = dict(zip(self.det_columns, fields))
         self.det_lines += 1
         try:
             frame = int(row.get("frame", ""))
@@ -392,6 +434,10 @@ class UsbStream:
         self.packets += 1
 
         pcm = np.frombuffer(payload, dtype="<i2").reshape(frames, ch)
+        if self.scope:
+            if gap:
+                self.scope.add(np.zeros((gap * frames, ch), dtype=np.int16))
+            self.scope.add(pcm)
         if self.loc:
             self.loc.feed(first_frame, rate, ch, pcm)
         x = pcm.astype(np.float32)
@@ -434,7 +480,7 @@ class UsbStream:
                 dbfs=dbfs, peak=pk, clip=clip, uptime=now - self.t0,
                 check=(list(self.check.status), list(self.check.flatness), list(self.check.dc)) if self.check else None,
                 wav=self.wav_name if self.wav else None,
-                det_lines=self.det_lines, det_voice=self.det_voice, det_gaps=self.det_gaps,
+                det_lines=self.det_lines, det_voice=self.det_voice, det_gaps=self.det_gaps, det_bad=self.det_bad,
                 det_last=self.det_last, det_src=self.det_last_src,
                 csv=self.csv_name if self.csv else None, csv_lines=self.csv_lines,
                 wav_s=self.wav_frames / (self.fmt[0] if self.fmt else 48000),
@@ -493,7 +539,7 @@ def det_summary(s):
     r, src = s["det_last"], s["det_src"]
     if not r:
         return "no detection lines (firmware 0.8.0+ sends them while the stream is on)"
-    out = f"lines {s['det_lines']} voice {s['det_voice']} gaps {s['det_gaps']} | vad {r.get('vad', '?')}"
+    out = f"lines {s['det_lines']} voice {s['det_voice']} gaps {s['det_gaps']} bad {s['det_bad']} | vad {r.get('vad', '?')}"
     if src:
         out += (f" | {src.get('alg', '?')}/{src.get('kind', '?')} az {src.get('az_deg')} el {src.get('el_deg')}"
                 f" d {src.get('dist_m')} conf {src.get('conf')}")
@@ -652,7 +698,7 @@ def render(usb, uart, msg, args):
         parts.append(Panel(st, title=title + " · status", border_style="magenta"))
         parts.append(Panel(log, title="log", border_style="dim", height=args.log_lines + 2))
 
-    keys = "[b]s[/b] stream  [b]w[/b] WAV  [b]l[/b] CSV  [b]p[/b] PC loc  [b]g[/b] session log  [b]r[/b] SD rec  [b]i[/b] identify  [b]h[/b] help  [b]c[/b] clear  [b]q[/b] quit"
+    keys = "[b]s[/b] stream  [b]w[/b] WAV  [b]l[/b] CSV  [b]o[/b] scope  [b]p[/b] PC loc  [b]g[/b] session log  [b]r[/b] SD rec  [b]i[/b] identify  [b]h[/b] help  [b]c[/b] clear  [b]q[/b] quit"
     parts.append(Text.from_markup(keys + (f"   │ {msg}" if msg else "")))
     return Group(*parts)
 
@@ -827,6 +873,8 @@ def main():
                             msg = usb.toggle_wav()
                         elif k == "l" and usb:
                             msg = usb.toggle_csv()
+                        elif k == "o" and usb:
+                            msg = usb.toggle_scope()
                         elif k == "g" and usb:
                             msg = usb.toggle_session()
                         elif k == "p" and usb and usb.loc:
@@ -840,6 +888,8 @@ def main():
                         elif k in "rih" and uart:
                             uart.send(k)
                             msg = {"r": "SD recording toggled", "i": "identify", "h": "help → log"}[k]
+                    if usb:
+                        usb.scope_tick()
                     live.update(render(usb, uart, msg, args))
                     time.sleep(0.12)
         except KeyboardInterrupt:

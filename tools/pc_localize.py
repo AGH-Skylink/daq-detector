@@ -157,6 +157,8 @@ SHOW_S = 1.0                 # a frame result is shown for this long after the f
 HISTORY_S = 3.0              # earlier results stay on the radar as dots for this long
 STEADY_VAD_WINDOW = 940      # frames (~30 s): steady VAD floor = minimum band energy over this window
 VAD_MARGIN_DB = 9.0          # same margin as the device
+VAD_ABS_FLOOR_DB = -17.0     # DAQ_VAD_ABS_FLOOR_DB: the steady floor never counts higher (a tone from the start)
+CM_TAU_US, CM_MIN_PAIRS = 50.0, 5   # DAQ_CM_*: common-mode interference (most body-arm delays ~0) is not voice
 B_IN_FLIGHT = 2              # SRP-PHAT frames queued / running in the B process
 
 
@@ -341,6 +343,9 @@ class PcLocalizer:
             raise ValueError("vad must be 'steady' or 'device'")
         self.vad_mode = vad
         self.energy_hist = collections.deque(maxlen=STEADY_VAD_WINDOW)
+        self.common_mode = 0     # frames rejected as common-mode interference (steady VAD only)
+        from daq_sim.geometry import PAIRS
+        self.body_arm_pairs = [q for q, (i, j) in enumerate(PAIRS) if min(i, j) < 3 <= max(i, j)]
         self.log = None                                        # SessionLog while logging
         self.kalman = AzKalman(1536 / 48000)
         self.k_held = None                                     # (az, el, age_s) while K holds the last direction
@@ -442,7 +447,12 @@ class PcLocalizer:
                 # device VAD: the floor rises 0.05 dB per frame, so a steady sound stops being "voice" after
                 # ~6 s; here the floor is the quietest frame of the last ~30 s, so a steady source stays on
                 self.energy_hist.append(r.energy_db)
-                r.voice = r.energy_db > min(self.energy_hist) + VAD_MARGIN_DB
+                r.voice = r.energy_db > min(min(self.energy_hist), VAD_ABS_FLOOR_DB) + VAD_MARGIN_DB
+                # common-mode interference (as dsp.c, live): the same signal in all channels at the same time looks
+                # like a source ~0.5 m straight below the array
+                if r.voice and sum(abs(r.tau_s[q]) * 1e6 < CM_TAU_US for q in self.body_arm_pairs) >= CM_MIN_PAIRS:
+                    r.voice = False
+                    self.common_mode += 1
             if self.log:
                 self.log.write("frames", [frame, r.voice, r.energy_db] + list(r.tau_s * 1e6) + list(r.peak))
             if any(a in self.algs for a in "GRH"):
@@ -862,7 +872,7 @@ def main():
     orig = loc._publish
 
     def spy(alg, r, kind, sources, ms, computed=True, residual=None):
-        if sources and r is not None and r.voice:
+        if sources and (r is None or r.voice):   # B and K are published without the frame result
             per_frame.append((alg, sources[0][0], sources[0][1]))
         orig(alg, r, kind, sources, ms, computed, residual)
     loc._publish = spy
@@ -874,7 +884,8 @@ def main():
     while loc.q.qsize() or (loc.b_proc and (loc.b_order or loc.b_inflight)):
         time.sleep(0.05)
     time.sleep(0.3)
-    print(f"{p}: {n / 48000:.1f} s, geometry {loc.geometry_src}")
+    print(f"{p}: {n / 48000:.1f} s, geometry {loc.geometry_src}"
+          + (f", {loc.common_mode} frames rejected as common-mode interference" if loc.vad_mode == "steady" else ""))
     _summary(loc, per_frame)
     loc.close()
 
