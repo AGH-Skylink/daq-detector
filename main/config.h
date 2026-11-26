@@ -80,7 +80,8 @@
 /* ---------- Localization defaults (runtime values live in NVS, see daq_settings_t) ---------- */
 #define DAQ_SPEED_OF_SOUND_MPS  343.0f        /* changed from the app (BLE control 0x08) */
 #define DAQ_ALGORITHM_DEFAULT   DAQ_ALG_A_GCC_LS
-#define DAQ_TRACKER_MODE_DEFAULT DAQ_TRACK_AZ          /* speaker tracker association (BLE control 0x0A, `trk N`) */
+#define DAQ_TRACKER_MODE_DEFAULT DAQ_TRACK_KALMAN      /* speaker tracker (BLE control 0x0A, `trk N`); 1-3 = histogram
+                                                         * tracker (several speakers), 4 = Kalman K (one, smoothest) */
 #define DAQ_OUTPUT_MASK_DEFAULT (DAQ_OUT_TRACKED | DAQ_OUT_RAW)   /* BLE outputs (BLE control 0x09, `out N`) */
 #define DAQ_TRACK_MAX           4             /* tracks kept by the tracker (track.c) */
 
@@ -105,6 +106,9 @@
  * pairs have |tau| < DAQ_CM_TAU_US is not voice. A real source makes that many body-arm delays ~0 only from almost
  * straight above / below, which is lost. Tuned on the prototype recordings of 26.11.2026: music while walking round the array 0/596 voice frames rejected, quiet room with taps 111/250. */
 #define DAQ_CM_TAU_US           50.0f
+/* Live: sources below this elevation are dropped (raw result and tracker input). Speakers next to a tripod at head
+ * height are not that far down; what is (on the prototype: ~0.5 m straight below) is interference. -90 = off. */
+#define DAQ_MIN_ELEVATION_DEG   (-60.0f)
 #define DAQ_CM_MIN_PAIRS        5
 
 /*

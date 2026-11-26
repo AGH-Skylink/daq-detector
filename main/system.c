@@ -144,7 +144,7 @@ esp_err_t settings_set_algorithm(uint8_t algorithm)
 
 esp_err_t settings_set_tracker_mode(uint8_t mode)
 {
-    if (mode < DAQ_TRACK_AZ || mode > DAQ_TRACK_ELLIPSE) {
+    if (mode < DAQ_TRACK_AZ || mode > DAQ_TRACK_KALMAN) {
         return ESP_ERR_INVALID_ARG;
     }
     g_settings.tracker_mode = mode;

@@ -42,7 +42,7 @@ static void print_help(void)
            "  mic N X Y Z         set position of mic N (1..6) in mm, saved to NVS\n"
            "  c [M/S]             show / set speed of sound (300..380 m/s)\n"
            "  alg [N]             show / set algorithm (0 off, 1 GCC-PHAT+LS, 2 SRP-PHAT, 3 MUSIC)\n"
-           "  trk [N]             show / set tracker mode (1 azimuth, 2 azimuth x elevation, 3 elliptical gate)\n"
+           "  trk [N]             show / set tracker mode (1 azimuth, 2 azimuth x elevation, 3 elliptical gate, 4 Kalman)\n"
            "  out [N]             show / set BLE outputs (bit 1 = tracked Result, bit 2 = Raw result; 0..3)\n"
            "  defaults            restore settings from config.h\n"
            "  play N              replay RECnnnnn.WAV through the DSP -> PLYnnnnn.CSV (not while recording)\n"
@@ -240,7 +240,7 @@ static void handle_line(char *line)
         if (a1) {
             report(settings_set_tracker_mode((uint8_t)atoi(a1)));
         }
-        printf("tracker = %u (1 AZ, 2 AZEL, 3 ELLIPSE)\n", g_settings.tracker_mode);
+        printf("tracker = %u (1 AZ, 2 AZEL, 3 ELLIPSE, 4 KALMAN)\n", g_settings.tracker_mode);
     } else if (strcmp(cmd, "out") == 0) {
         if (a1) {
             report(settings_set_output_mask((uint8_t)atoi(a1)));
@@ -299,9 +299,9 @@ static void print_status(void)
         }
     }
     printf(" | drop dma=%" PRIu32 " sd=%" PRIu32 " usb=%" PRIu32 " dsp=%" PRIu32 " csv=%" PRIu32
-           " loc=%" PRIu32 " skip=%" PRIu32 "\n",
+           " loc=%" PRIu32 " skip=%" PRIu32 " below=%" PRIu32 "\n",
            g_daq.dma_overflows, g_daq.sd_dropped_blocks, g_daq.usb_dropped_blocks,
-           g_daq.dsp_dropped_blocks, g_daq.csv_dropped_lines, g_daq.loc_dropped, g_daq.loc_skipped);
+           g_daq.dsp_dropped_blocks, g_daq.csv_dropped_lines, g_daq.loc_dropped, g_daq.loc_skipped, g_daq.loc_below);
 }
 
 /*

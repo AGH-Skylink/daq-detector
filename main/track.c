@@ -22,7 +22,8 @@
 #define ELLIPSE_AZ_DEG       15.0
 #define ELLIPSE_EL_DEG       45.0
 #define ALPHA                0.3
-#define CONFIRM_HITS         4
+#define CONFIRM_HITS_A       4       /* E1b (26.11.2026): hits to confirm a track, by algorithm (track.py) */
+#define CONFIRM_HITS_BC      6
 #define TENTATIVE_TIMEOUT_S  0.3
 #define CONFIRMED_TIMEOUT_S  1.5
 #define MERGE_DEG            10.0
@@ -183,7 +184,7 @@ int track_update(uint64_t frame, const loc_result_t *loc, track_out_t out[DAQ_TR
             best->conf = (1 - ALPHA) * best->conf + ALPHA * conf;
             best->hits++;
             best->last = frame;
-            best->confirmed = best->confirmed || best->hits >= CONFIRM_HITS;
+            best->confirmed = best->confirmed || best->hits >= (loc->alg == 'A' ? CONFIRM_HITS_A : CONFIRM_HITS_BC);
             best->updated = true;
         } else {
             int j, k;

@@ -270,7 +270,8 @@ DSP front end, task `dsp` (core 1, priority 8, below capture), and localization,
 - VAD: band energy averaged over the mics; voice = 9 dB above the noise floor. Live (0.9.0, `DAQ_VAD_STEADY_FRAMES` 940): floor = quietest
   frame of the last ~30 s, so a steady source (tone, music, the Pico simulator) stays voice and B / C keep getting frames. Replay and
   `DAQ_VAD_STEADY_FRAMES` 0: the daq-sim rule (floor follows the minimum and rises at most 0.05 dB per frame, a steady sound stops being
-  voice after ~6 s). Live, the floor is also capped at `DAQ_VAD_ABS_FLOOR_DB` (−17 dB, quiet room on the prototype), so a source that
+  voice after ~6 s). Live, results of A / B / C below `DAQ_MIN_ELEVATION_DEG` (−60°) are dropped (counter `below` in the status line).
+  Live, the floor is also capped at `DAQ_VAD_ABS_FLOOR_DB` (−17 dB, quiet room on the prototype), so a source that
   plays from the start still counts as voice,
 - common-mode rejection (live): a frame where ≥ 5 of the 9 body–arm pairs have |τ| < 50 µs is not voice (`DAQ_CM_*`, counter `cm` in
   the status line). The prototype has a signal common to all channels (pulses every ~0.2 s in a quiet room) that every algorithm
@@ -350,8 +351,8 @@ Algorithm C, port of `daq-sim/daq_sim/music.py` (decisions 02.11.2026: separate 
 1. 40 single FFT bins spread over 300–2800 Hz (below the 2.9 kHz phase-ambiguity limit of the 60 mm triangle),
 2. per bin the M1–M3 snapshot normalised to unit length (spectral whitening), 3 × 3 covariance averaged exponentially
    over ~16 frames (λ = 15/16, voice frames only, all frames decay); a result needs a weight ≥ 4 (≈ 4 recent voice frames),
-3. eigen-decomposition of each 3 × 3 Hermitian matrix (complex Jacobi, double); speaker count K = 1 or 2 from MDL summed over the
-   bins (`MDL_PENALTY` 1 = standard MDL),
+3. eigen-decomposition of each 3 × 3 Hermitian matrix (complex Jacobi, float since 0.9.0); speaker count K = 1 or 2 from MDL summed
+   over the bins (`MDL_PENALTY` 2 since 0.9.0, decision E2; 1 = standard MDL, counted reflections as speakers),
 4. pseudospectrum on a 1° azimuth grid (elevation 0; the planar triangle cannot tell +el from −el), mean over bins of
    1 / |E<sub>n</sub><sup>H</sup> a|² (steering table 40 × 360 × 3 in PSRAM, rebuilt after a geometry or speed-of-sound change),
 5. the K largest local maxima with parabolic refinement; confidence = 1 − mean projection on the noise subspace.
@@ -368,7 +369,7 @@ Port of `daq-sim/daq_sim/track.py` (decision 1c: direction histogram + tracker),
    AZEL / ELLIPSE: the 36 × 18 map grid,
 2. each source (most confident first) updates the nearest track within the 20° gate (smoothing 0.3 of direction, distance, confidence);
    otherwise a new tentative track is born if the histogram at its cell is ≥ 1.5 (at most 4 tracks, ids 1–255),
-3. a track is confirmed after 4 hits; a tentative track dies after 0.3 s without an update, a confirmed one after 1.5 s,
+3. a track is confirmed after 4 hits with algorithm A, 6 with B and C (decision E1b, 26.11.2026); a tentative track dies after 0.3 s without an update, a confirmed one after 1.5 s,
 4. tracks closer than the merge distance are merged (the older one stays): 30° in azimuth for AZ, 10° otherwise,
 5. output: confirmed tracks by decreasing confidence; their number = speakers.
 
@@ -376,11 +377,23 @@ Modes (console `trk N`, BLE `0A nn`, stored in NVS; a change restarts the tracke
 
 | Mode | Distance | Room, 2 speakers (60° / 220°) | Room, 1 speaker | Free field | Trade-off |
 |---|---|---|---|---|---|
-| 1 AZ (default) | wrapped azimuth difference | 2 tracks in 91 / 124 frames | 1 track | 1 track | robust to unstable elevation; speakers < 30° apart in azimuth count as one |
+| 1 AZ | wrapped azimuth difference | 2 tracks in 91 / 124 frames | 1 track | 1 track | robust to unstable elevation; speakers < 30° apart in azimuth count as one |
 | 2 AZEL | great-circle angle | 2nd speaker in 5 frames | ghost track (3 tracks in 52 frames) | 1 track | separates heights; needs a reliable elevation |
 | 3 ELLIPSE | 20° × max(Δaz / 15°, Δel / 45°) | 2nd speaker in 14 frames | ghost persists (2 tracks in 85 frames) | 1 track | compromise |
 
+| 4 KALMAN (default, 0.9.0) | `kalman.c`, see below | one speaker only | smoothest | | best on the prototype: one moving source |
+
 (simulation, algorithm B, RT60 0.5 s; to be repeated on real recordings with `play N` + `localize_wav.py --track …`.)
+
+### `main/kalman.c` (tracker mode 4, "K")
+Port of K from `tools/pc_localize.py`: one azimuth Kalman filter (constant velocity, acceleration noise 6400 (°/s)²) fed every
+voice frame with the direction of the body group G (plane wave from the M1–M3 pairs, closure ≤ 25 µs), of the arm group R
+(M4–M6, ≤ 80 µs) and the first source of the selected algorithm (A, B or C), each with its own accuracy (G 14.3°, R 7.7°,
+A 6.0°, B 6.9°) and a 3.5 σ / ≥ 20° outlier gate; 5 frames in a row that agree outside the gate make it jump; speed ≤ 90°/s,
+damped while coasting. Result: one track while the last accepted measurement is ≤ 0.8 s old (id changes after ≥ 3 s of
+silence). On the prototype (pc_localize, 112 s walking round the array) it had a median error of 2.9° against 10.5° for
+mode 1. The groups use the geometry in NVS as it is: calibrate the mics first (`tools/ring_calib.py`, or measure).
+Host check: synthetic source going round at 30°/s with noise, pauses and outlier frames: mean error 2.4°, max 8°.
 Host check: C replay identical to Python in all three modes (same counts and ids in every frame).
 
 ### `main/main.c`
@@ -397,7 +410,7 @@ Console line commands (typed with echo, end with Enter), saved to NVS immediatel
 | `mic N X Y Z` | set position of mic N (1..6) in mm, e.g. `mic 4 -301.5 176.2 -160.0` (geometry calibration) |
 | `c` / `c 341.5` | show / set speed of sound (300..380 m/s) |
 | `alg` / `alg 2` | show / set algorithm (0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC on M1–M3) |
-| `trk` / `trk 2` | show / set tracker mode (1 azimuth, 2 azimuth × elevation, 3 elliptical gate) |
+| `trk` / `trk 2` | show / set tracker mode (1 azimuth, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K) |
 | `out` / `out 1` | show / set BLE outputs: 1 tracked Result, 2 Raw result, 3 both, 0 none |
 | `defaults` | restore all settings from `config.h` |
 | `play N` | replay `RECnnnnn.WAV` through the DSP → `PLYnnnnn.CSV` (not while recording); progress in the status line |
@@ -426,7 +439,7 @@ DIAG result FAIL (1 fail, 1 warn)
 
 Status line example:
 ```
-t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=ON  REC00003 12.4MB err=0 | usb=ON  20.1MB | ble=ON  | bat=78% 3912mV -182mA | cpu=31/28% | dsp=8.1ms loc=0.6ms vad=1 | src az=60 el=20 d=2.0m n=1 | spk=1 az=60 | drop dma=0 sd=0 usb=0 dsp=0 csv=0 loc=0 skip=0
+t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=ON  REC00003 12.4MB err=0 | usb=ON  20.1MB | ble=ON  | bat=78% 3912mV -182mA | cpu=31/28% | dsp=8.1ms loc=0.6ms vad=1 | src az=60 el=20 d=2.0m n=1 | spk=1 az=60 | drop dma=0 sd=0 usb=0 dsp=0 csv=0 loc=0 skip=0 below=0
 ```
 - `dBFS`: RMS level of each mic over the last second (≈ −120 means no signal),
 - `rec`: recording state, current file, total bytes written, write errors,
@@ -438,7 +451,7 @@ t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=O
 - `src`: last result (azimuth, elevation, distance — 0 = direction only, number of sources), shown for 1 s after the last result,
 - `spk`: confirmed tracks (speakers) and the direction of the most confident one,
 - `drop dma / sd / usb / dsp / csv / loc`: lost blocks in capture / SD path / USB path / DSP queue, lost CSV lines (SD and USB detection log), frames lost on the loc queue; all should stay 0.
-  `skip`: voice frames of B / C passed on without localization because core 0 was busy (grows slowly with B and 2 sources; fast = core 0 too slow).
+  `below`: results dropped by the elevation gate. `skip`: voice frames of B / C passed on without localization because core 0 was busy (grows slowly with B and 2 sources; fast = core 0 too slow).
 
 ## Build and run
 

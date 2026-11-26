@@ -23,7 +23,7 @@
 #define AVG_FRAMES       16
 #define LAMBDA           (1.0f - 1.0f / AVG_FRAMES)
 #define MIN_WEIGHT       4.0f
-#define MDL_PENALTY      1.0f
+#define MDL_PENALTY      2.0f        /* E2 (26.11.2026): 1 = standard MDL, counted reflections as speakers */
 #define MU_N_AZ          360
 #define MU_BAND_LO_HZ    300.0
 #define MU_BAND_HI_HZ    2800.0

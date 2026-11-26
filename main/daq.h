@@ -47,6 +47,7 @@ typedef struct {
     volatile uint32_t loc_us;             /* time of the last localization call (core 0) */
     volatile uint32_t loc_skipped;        /* voice frames passed on without localization (core 0 busy) */
     volatile uint32_t loc_dropped;        /* frames lost because the core 0 queue was full */
+    volatile uint32_t loc_below;          /* results dropped by DAQ_MIN_ELEVATION_DEG (all sources below) */
     volatile uint32_t settings_version;   /* incremented on every settings change (geometry tables) */
     volatile uint8_t  loc_speakers;
     volatile float    loc_az_deg, loc_el_deg, loc_dist_m;
@@ -73,6 +74,7 @@ typedef enum {
     DAQ_TRACK_AZ = 1,       /* azimuth only (default) */
     DAQ_TRACK_AZEL = 2,     /* azimuth x elevation */
     DAQ_TRACK_ELLIPSE = 3,  /* azimuth x elevation, elliptical gate */
+    DAQ_TRACK_KALMAN = 4,   /* K: azimuth Kalman filter over G, R and the selected algorithm, one speaker (kalman.c) */
 } daq_track_mode_t;
 
 /* BLE localization outputs (bit mask; BLE control 0x09, console `out N`) */
@@ -208,6 +210,10 @@ void track_reset(uint8_t mode);   /* clears tracks and histogram; ids restart at
 /* Call for every frame (loc NULL or without sources when there is no result); returns the number of confirmed
  * tracks written to out (by decreasing confidence). */
 int track_update(uint64_t frame, const loc_result_t *loc, track_out_t out[DAQ_TRACK_MAX]);
+
+/* kalman.c — tracker mode 4 (reference: tools/pc_localize.py, K). Call for every frame; returns 0 or 1 track. */
+void kalman_reset(void);
+int kalman_update(const dsp_result_t *r, const loc_result_t *loc, track_out_t out[DAQ_TRACK_MAX]);
 
 /* ble.c — localization output sent over BLE (docs/ble_gatt.md) */
 typedef struct {

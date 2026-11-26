@@ -276,11 +276,11 @@ static void process_frame(uint64_t frame, dsp_result_t *out, bool live)
 int dsp_csv_header(char *buf, size_t size, const char *wav_name, uint64_t first_frame)
 {
     static const char alg_name[] = { '-', 'A', 'B', 'C' };
-    static const char *const trk_name[] = { "-", "AZ", "AZEL", "ELLIPSE" };
+    static const char *const trk_name[] = { "-", "AZ", "AZEL", "ELLIPSE", "KALMAN", "-", "-", "-" };
     int n = snprintf(buf, size, "# daq-detector %d.%d.%d wav=%s first_frame=%llu fs=%d c=%.1f alg=%c trk=%s mics=",
                      DAQ_FW_VERSION_MAJOR, DAQ_FW_VERSION_MINOR, DAQ_FW_VERSION_PATCH, wav_name,
                      (unsigned long long)first_frame, DAQ_SAMPLE_RATE_HZ, g_settings.speed_of_sound_mps,
-                     alg_name[g_settings.algorithm & 3], trk_name[g_settings.tracker_mode & 3]);
+                     alg_name[g_settings.algorithm & 3], trk_name[g_settings.tracker_mode & 7]);
     for (int m = 0; m < NCH && n < (int)size; m++) {
         n += snprintf(buf + n, size - n, "%s%.1f,%.1f,%.1f", m ? ";" : "", g_settings.mic_xyz_mm[m][0],
                       g_settings.mic_xyz_mm[m][1], g_settings.mic_xyz_mm[m][2]);
@@ -361,6 +361,10 @@ static int track(const dsp_result_t *r, const loc_result_t *loc, track_out_t trk
     if (g_settings.tracker_mode != s_track_mode) {
         s_track_mode = g_settings.tracker_mode;
         track_reset(s_track_mode);
+        kalman_reset();
+    }
+    if (s_track_mode == DAQ_TRACK_KALMAN) {
+        return kalman_update(r, loc, trk);
     }
     return track_update(r->frame, loc, trk);
 }
@@ -515,6 +519,7 @@ static void run_replay(int index)
     s_floor_valid = false;
     s_track_mode = g_settings.tracker_mode;
     track_reset(s_track_mode);            /* replay starts from an empty tracker, as localize_wav.py */
+    kalman_reset();
     music_reset();
     dsp_result_t r;
     loc_result_t loc;
@@ -543,12 +548,38 @@ static void run_replay(int index)
     fclose(in);
     s_floor_valid = false;
     track_reset(s_track_mode);            /* live tracking restarts after the replay */
+    kalman_reset();
     music_reset();
     ESP_LOGI(TAG, "replay done: %ld frames, %ld with voice, %.2f ms per frame", n_frames, n_voice,
              n_frames ? busy_us / 1000.0 / n_frames : 0.0);
 }
 
 /* ============================== core 0: localization ============================== */
+
+/* Live: drops sources below DAQ_MIN_ELEVATION_DEG (interference from below); NULL if none is left */
+static const loc_result_t *gate_elevation(const loc_result_t *lp, loc_result_t *loc)
+{
+    if (!lp || lp->n_sources == 0) {
+        return lp;
+    }
+    int n = 0;
+    for (int s = 0; s < lp->n_sources; s++) {
+        if (loc->src[s].el_deg >= DAQ_MIN_ELEVATION_DEG) {
+            loc->src[n++] = loc->src[s];
+        }
+    }
+    if (n == lp->n_sources) {
+        return lp;
+    }
+    loc->n_sources = (uint8_t)n;
+    if (n == 0) {
+        loc->kind = '-';
+        g_daq.loc_below++;
+        return loc->alg == 'C' ? loc : NULL;   /* C: a result row without sources, as before */
+    }
+    loc->kind = loc->src[0].kind;
+    return loc;
+}
 
 static bool needs_slot(uint8_t alg)
 {
@@ -620,6 +651,7 @@ static void loc_task(void *arg)
             }
         } else {
             lp = locate(&m.r, m.alg, &loc, &map_fresh);
+            lp = gate_elevation(lp, &loc);
         }
         int n_trk = track(&m.r, lp, trk);
         publish(&m.r, lp, map_fresh, trk, n_trk);

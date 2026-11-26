@@ -170,7 +170,7 @@ With MTU 247 the map is 3 notifications (236 B payload each).
 | 68 | u16 | `speed_of_sound_dmps` | 0.1 m/s, default 3430 |
 | 70 | u8 | `algorithm` | 0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC |
 | 71 | u8 | `output_mask` | bit0 Result (tracked), bit1 Raw result; default 3 |
-| 72 | u8 | `tracker_mode` | 1 azimuth only (default), 2 azimuth × elevation, 3 elliptical gate |
+| 72 | u8 | `tracker_mode` | 1 azimuth only, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K (default from 0.9.0, one speaker) |
 
 The app shows features that are not implemented as placeholders.
 
@@ -187,7 +187,7 @@ The app shows features that are not implemented as placeholders.
 | `07 nn` | select localization algorithm `nn` (0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC), stored in NVS |
 | `08 lo hi` | set speed of sound, u16 in 0.1 m/s (3000–3800), stored in NVS |
 | `09 nn` | BLE outputs, bit mask: bit0 Result (tracked), bit1 Raw result (0–3), stored in NVS |
-| `0A nn` | tracker mode `nn` (1 azimuth only, 2 azimuth × elevation, 3 elliptical gate), stored in NVS; restarts the tracker |
+| `0A nn` | tracker mode `nn` (1 azimuth only, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K), stored in NVS; restarts the tracker |
 | `0B nn` | scope snapshots per second `nn` (0 off, max 5), not stored, reset on disconnect |
 
 After `05`, `07`, `08`, `09`, `0A` the app re-reads Device info to show the stored values.
