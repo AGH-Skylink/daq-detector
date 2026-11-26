@@ -12,6 +12,8 @@ CONFIG_FREERTOS_HZ=1000
 # Console only on UART0 (CP2102N port); native USB is reserved for the binary stream
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# ROM / panic / watchdog messages must not go to the native USB either: they corrupt the binary stream
+# CONFIG_ESP_ROM_CONSOLE_OUTPUT_SECONDARY is not set
 
 # BLE: NimBLE host only, peripheral role, GATT "AudioLoc" (docs/ble_gatt.md)
 CONFIG_BT_ENABLED=y
