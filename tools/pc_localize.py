@@ -158,6 +158,8 @@ HISTORY_S = 3.0              # earlier results stay on the radar as dots for thi
 STEADY_VAD_WINDOW = 940      # frames (~30 s): steady VAD floor = minimum band energy over this window
 VAD_MARGIN_DB = 9.0          # same margin as the device
 VAD_ABS_FLOOR_DB = -17.0     # DAQ_VAD_ABS_FLOOR_DB: the steady floor never counts higher (a tone from the start)
+MIN_ELEVATION_DEG = -60.0    # DAQ_MIN_ELEVATION_DEG: A / B sources further down are interference (steady VAD only)
+CONFIRM_HITS_BY_ALG = {"A": 4, "B": 6, "C": 6}   # E1b, as track.c; the group methods use the track.py default
 CM_TAU_US, CM_MIN_PAIRS = 50.0, 5   # DAQ_CM_*: common-mode interference (most body-arm delays ~0) is not voice
 B_IN_FLIGHT = 2              # SRP-PHAT frames queued / running in the B process
 
@@ -367,7 +369,9 @@ class PcLocalizer:
         g = self.geometry
         self.est = TdoaEstimator(g)
         self.music = Music(g) if "C" in self.algs else None
-        self.trackers = {a: Tracker(g.fs, MODES[self.track_mode]) for a in ALGS}
+        self.trackers = {a: Tracker(g.fs, MODES[self.track_mode], **({"confirm_hits": CONFIRM_HITS_BY_ALG[a]}
+                                                                     if a in CONFIRM_HITS_BY_ALG else {}))
+                         for a in ALGS}
         self.buf = np.zeros((0, 6), dtype=np.int16)
         if hasattr(self, "kalman"):
             self.kalman = AzKalman(1536 / 48000)
@@ -487,7 +491,14 @@ class PcLocalizer:
                 if job is not None:
                     self.b_jobs.put(("job", self.b_gen, job, r.corr, r.cross))
 
+    def _below(self, alg, sources):
+        """Live rule of dsp.c (DAQ_MIN_ELEVATION_DEG) for the whole-array methods."""
+        if self.vad_mode != "steady" or alg not in ("A", "B"):
+            return sources
+        return [s for s in sources if s[1] >= MIN_ELEVATION_DEG]
+
     def _publish(self, alg, r, kind, sources, ms, computed=True, residual=None):
+        sources = self._below(alg, sources)
         tracks = self.trackers[alg].update(r.frame if r is not None else None, sources)
         if self.log and r is not None:
             self.log.write("results", [r.frame, alg, r.voice, computed, kind, len(sources)] + _src_cols(sources)
@@ -647,6 +658,7 @@ class PcLocalizer:
                     self._publish_b(frame, voice, [], 0.0, False)
                 else:
                     ms, kind, sources = res
+                    sources = self._below("B", sources)
                     self._publish_b(frame, voice, sources, ms, True, kind)
                 if "K" in self.algs:
                     kv, meas = self.k_meas.pop(frame, (voice, []))
