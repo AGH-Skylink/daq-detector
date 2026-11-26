@@ -121,15 +121,14 @@
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):
  * origin = centre of the M1-M3 triangle, x = azimuth 0, y = azimuth 90, z = up.
  * Body: triangle side 60 mm (circumradius 34.64 mm) at 90/210/330 deg.
- * Arms: radius 350 mm at 270 (M4) / 30 (M5) / 150 (M6) deg, 161 mm below the M1-M3 plane (relabelled on the
- * prototype 26.11.2026: M2 lies between M4 and M6, M3 between M4 and M5, M1 between M5 and M6).
+ * Arms: radius 350 mm at 150 (M4) / 270 (M5) / 30 (M6) deg, 161 mm below the M1-M3 plane.
  * Measured values are entered from the console (`mic N x y z`) and stored in NVS.
  */
 #define DAQ_MIC_XYZ_MM { \
     {    0.0f,   34.6f,    0.0f }, \
     {  -30.0f,  -17.3f,    0.0f }, \
     {   30.0f,  -17.3f,    0.0f }, \
+    { -303.1f,  175.0f, -161.0f }, \
     {    0.0f, -350.0f, -161.0f }, \
     {  303.1f,  175.0f, -161.0f }, \
-    { -303.1f,  175.0f, -161.0f }, \
 }
