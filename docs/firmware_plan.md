@@ -21,7 +21,7 @@ Each algorithm is first written and validated in Python (`daq-sim`), then ported
 
 | # | Topic | Decision |
 |---|---|---|
-| D1 | Mic labels | pinout DAQ-PIN-01 is the reference (M4 150°, M5 270°, M6 30°, origin in the M1–M3 plane); project documentation to be updated |
+| D1 | Mic labels | pinout DAQ-PIN-01 is the reference (M4 150°, M5 270°, M6 30°, origin in the M1–M3 plane; changed 26.11.2026 to M4 270°, M5 30°, M6 150° after relabelling the prototype); project documentation to be updated |
 | D2 | Coordinate precision | 0.1 mm in firmware and in BLE (Device info v2) |
 | D3 | Algorithm development | Python in `daq-sim` first, then port to C |
 | D4 | Replay mode | yes: WAV from the SD card through the DSP pipeline |
