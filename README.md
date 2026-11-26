@@ -11,7 +11,7 @@ Current stage (test T0 from the project documentation): **acquisition only**. Th
 - monitors the battery (INA219 on the UPS HAT), shows the state on the on-board RGB LED and keeps settings (mic geometry, speed of sound, algorithm, map rate, tracker mode, BLE outputs) in NVS,
 - localizes speakers (firmware 0.6.0) with algorithm A (GCC-PHAT + least squares) or B (SRP-PHAT, up to 2 sources, power map) and sends
   the result to the app over BLE; when the fit is poor only the direction is reported (distance unknown),
-- localizes with algorithm C (firmware 0.8.0): broadband MUSIC on the small triangle M1–M3, azimuth only, up to 2 sources, count from MDL,
+- localizes with algorithm C (firmware 0.8.0, float since 0.9.0): broadband MUSIC on the small triangle M1–M3, azimuth only, up to 2 sources, count from MDL,
 - counts and follows speakers over time (firmware 0.7.0): direction histogram + tracker with three selectable association modes
   (azimuth only, azimuth × elevation, elliptical gate); BLE sends the tracked speakers and/or the per-frame sources (each switchable),
 - runs the DSP front end (firmware 0.4.0): 32 ms frames, voice activity detection and GCC-PHAT time differences for the 15 mic pairs, logged to CSV next to the WAV; a replay mode runs a WAV from the card through the same code for comparison with the Python reference in `daq-sim`.
@@ -68,6 +68,19 @@ Avoid: GPIO35–37 (octal PSRAM), GPIO0, 3, 45, 46 (strapping), GPIO19–20 (nat
                            storage task (core 0)                     stream task (core 0)
                            32 kB fwrite → RECnnnnn.WAV               packets → native USB → PC
 ```
+
+Localization (0.9.0, both cores):
+```
+ capture task (core 1) ──block queue (24 × 320 frames, PSRAM)──▶ dsp task (core 1): window, FFT, VAD, GCC-PHAT (~8 ms)
+                                    │ frame result (+ slot buffer with spectra / correlations for a voice frame of B or C)
+                                    ▼
+                    loc queue (16 frames) ──▶ loc task (core 0, priority 3): A / B / C, tracker, BLE Result / Raw / map,
+                                                                             CSV line (SD while recording, USB while streaming)
+```
+3 slot buffers (PSRAM, ~47 kB each) travel between the cores. A voice frame of B or C that finds no free slot (core 0 still
+busy) goes on without localization (`skip`), so the tracker, BLE and the CSV still get every frame in order; a full loc
+queue loses the frame (`drop loc`). After a frame with B / C the loc task waits 1 ms so the lower-priority tasks of core 0
+(system, idle / task watchdog) always run.
 
 Each block is 320 frames (6.67 ms at 48 kHz, 3840 bytes). The two ring buffers are independent: if one consumer is too slow, only its blocks are dropped (and counted); the other path is not affected.
 
@@ -143,7 +156,7 @@ All tunable settings in one place.
 | `DAQ_PIN_LED` | 48 | on-board WS2812 (38 on DevKitC-1 v1.1) |
 | `DAQ_LED_BRIGHTNESS` | 24 | LED brightness 0..255 |
 | `DAQ_IDENTIFY_MS` | 3000 | identify blink duration |
-| `DAQ_FW_VERSION_*` | 0.8.0 | firmware version reported over BLE |
+| `DAQ_FW_VERSION_*` | 0.9.0 | firmware version reported over BLE |
 | `DAQ_BLE_NAME_PREFIX` | `AudioLoc-` | advertised name prefix, + last 2 bytes of the MAC |
 | `DAQ_BLE_HOP_MS` | 32 | Result notification period |
 | `DAQ_BLE_MAX_SOURCES` | 2 | sources per Result frame |
@@ -250,11 +263,18 @@ System services, task `system` (core 0, priority 2, every 100 ms):
 - **CPU load**: busy time of each core over the last second, from the idle task run time.
 
 ### `main/dsp.c`
-DSP front end, task `dsp` (core 1, priority 8, below capture). It implements `daq-sim/daq_sim/tdoa.py` step by step:
+DSP front end, task `dsp` (core 1, priority 8, below capture), and localization, task `loc` (core 0, see Data flow). The front end implements `daq-sim/daq_sim/tdoa.py` step by step:
 - frames of 2048 samples with hop 1536 (32 ms), periodic Hann window, samples scaled by 1/32768,
 - 3 complex FFTs (esp-dsp) per frame, two real channels packed in one transform; the FFT sign convention is checked at start,
 - band 300–3500 Hz (bins 13–149),
-- VAD: band energy averaged over the mics; noise floor follows the minimum and rises at most 0.05 dB per frame; voice = 9 dB above the floor,
+- VAD: band energy averaged over the mics; voice = 9 dB above the noise floor. Live (0.9.0, `DAQ_VAD_STEADY_FRAMES` 940): floor = quietest
+  frame of the last ~30 s, so a steady source (tone, music, the Pico simulator) stays voice and B / C keep getting frames. Replay and
+  `DAQ_VAD_STEADY_FRAMES` 0: the daq-sim rule (floor follows the minimum and rises at most 0.05 dB per frame, a steady sound stops being
+  voice after ~6 s). Live, the floor is also capped at `DAQ_VAD_ABS_FLOOR_DB` (−17 dB, quiet room on the prototype), so a source that
+  plays from the start still counts as voice,
+- common-mode rejection (live): a frame where ≥ 5 of the 9 body–arm pairs have |τ| < 50 µs is not voice (`DAQ_CM_*`, counter `cm` in
+  the status line). The prototype has a signal common to all channels (pulses every ~0.2 s in a quiet room) that every algorithm
+  otherwise places ~0.5 m straight below the array,
 - GCC-PHAT for the 15 pairs (12, 13, …, 56) evaluated directly at integer lags within the physical range + 2 samples
   (from the mic geometry and speed of sound in NVS), parabolic refinement; τ_ij = t_i − t_j in µs and the peak value.
 
@@ -406,7 +426,7 @@ DIAG result FAIL (1 fail, 1 warn)
 
 Status line example:
 ```
-t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=ON  REC00003 12.4MB err=0 | usb=ON  20.1MB | ble=ON  | bat=78% 3912mV -182mA | cpu=21/38% | dsp=9.8ms vad=1 | src az=60 el=20 d=2.0m n=1 (0.6ms) | spk=1 az=60 | drop dma=0 sd=0 usb=0 dsp=0 csv=0
+t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=ON  REC00003 12.4MB err=0 | usb=ON  20.1MB | ble=ON  | bat=78% 3912mV -182mA | cpu=31/28% | dsp=8.1ms loc=0.6ms vad=1 | src az=60 el=20 d=2.0m n=1 | spk=1 az=60 | drop dma=0 sd=0 usb=0 dsp=0 csv=0 loc=0 skip=0
 ```
 - `dBFS`: RMS level of each mic over the last second (≈ −120 means no signal),
 - `rec`: recording state, current file, total bytes written, write errors,
@@ -414,10 +434,11 @@ t=42s | dBFS M1: -52.3 M2: -51.8 M3: -53.0 M4: -50.9 M5: -52.1 M6: -51.5 | rec=O
 - `ble`: phone connected,
 - `bat`: state of charge, voltage, current (+ charging, − discharging), only if the INA219 answers,
 - `cpu`: load of core 0 / core 1,
-- `dsp`: processing time of the last frame (must stay well below 32 ms) and its VAD decision; during a replay `replay NN%`,
-- `src`: last result (azimuth, elevation, distance — 0 = direction only, number of sources) and the localization time, shown for 1 s after the last result,
+- `dsp`: front-end time of the last frame (core 1, must stay well below 32 ms), `loc` time of the last localization (core 0), the VAD decision and `cm` = frames rejected as common-mode interference; during a replay `replay NN%`,
+- `src`: last result (azimuth, elevation, distance — 0 = direction only, number of sources), shown for 1 s after the last result,
 - `spk`: confirmed tracks (speakers) and the direction of the most confident one,
-- `drop dma / sd / usb / dsp / csv`: lost blocks in capture / SD path / USB path / DSP queue, lost CSV lines (SD and USB detection log); all should stay 0.
+- `drop dma / sd / usb / dsp / csv / loc`: lost blocks in capture / SD path / USB path / DSP queue, lost CSV lines (SD and USB detection log), frames lost on the loc queue; all should stay 0.
+  `skip`: voice frames of B / C passed on without localization because core 0 was busy (grows slowly with B and 2 sources; fast = core 0 too slow).
 
 ## Build and run
 
