@@ -174,7 +174,7 @@ static bool vad(float *energy_db_out, bool steady)
         }
         s_floor_db = floor_db;
         *energy_db_out = db;
-        return db > floor_db + VAD_MARGIN_DB;
+        return db > floor_db + DAQ_VAD_LIVE_MARGIN_DB;
     }
 #else
     (void)steady;

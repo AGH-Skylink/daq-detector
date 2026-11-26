@@ -106,16 +106,19 @@
  * the start (a tone) would otherwise become the floor itself and never count as voice. Quiet room on the prototype
  * (26.11.2026): -20 .. -14 dB, music at 1-2 m: -5 .. +8 dB. */
 #define DAQ_VAD_ABS_FLOOR_DB    (-17.0f)
+/* Live VAD: voice = this many dB above the floor (replay keeps the daq-sim 9 dB). 26.11.2026: 9 dB missed taps. */
+#define DAQ_VAD_LIVE_MARGIN_DB  6.0f
 /* Common-mode interference (live): the same signal in all channels at the same time (seen on the prototype in quiet
  * frames, e.g. pulses every ~0.2 s) gives time differences ~0 for every pair, which the algorithms explain as a source
  * ~0.5 m straight below the array ("bottom of the sphere"). A frame where at least DAQ_CM_MIN_PAIRS of the 9 body-arm
  * pairs have |tau| < DAQ_CM_TAU_US is not voice. A real source makes that many body-arm delays ~0 only from almost
- * straight above / below, which is lost. 26.11.2026: 5 pairs / 50 us rejected too much on the device, relaxed to 7 / 30 us. */
-#define DAQ_CM_TAU_US           30.0f
+ * straight above / below, which is lost. 26.11.2026: 5 pairs / 50 us and 7 / 30 us rejected too much on the device (taps
+ * counted as noise), now all 9 pairs within 20 us: only a signal that is the same in every channel. */
+#define DAQ_CM_TAU_US           20.0f
 /* Live: sources below this elevation are dropped (raw result and tracker input). Speakers next to a tripod at head
  * height are not that far down; what is (on the prototype: ~0.5 m straight below) is interference. -90 = off. */
-#define DAQ_MIN_ELEVATION_DEG   (-75.0f)
-#define DAQ_CM_MIN_PAIRS        7
+#define DAQ_MIN_ELEVATION_DEG   (-85.0f)
+#define DAQ_CM_MIN_PAIRS        9
 
 /*
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):
