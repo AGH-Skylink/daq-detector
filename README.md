@@ -270,10 +270,10 @@ DSP front end, task `dsp` (core 1, priority 8, below capture), and localization,
 - VAD: band energy averaged over the mics; voice = 9 dB above the noise floor. Live (0.9.0, `DAQ_VAD_STEADY_FRAMES` 940): floor = quietest
   frame of the last ~30 s, so a steady source (tone, music, the Pico simulator) stays voice and B / C keep getting frames. Replay and
   `DAQ_VAD_STEADY_FRAMES` 0: the daq-sim rule (floor follows the minimum and rises at most 0.05 dB per frame, a steady sound stops being
-  voice after ~6 s). Live, results of A / B / C below `DAQ_MIN_ELEVATION_DEG` (−60°) are dropped (counter `below` in the status line).
+  voice after ~6 s). Live, results of A / B / C below `DAQ_MIN_ELEVATION_DEG` (−75°) are dropped (counter `below` in the status line).
   Live, the floor is also capped at `DAQ_VAD_ABS_FLOOR_DB` (−17 dB, quiet room on the prototype), so a source that
   plays from the start still counts as voice,
-- common-mode rejection (live): a frame where ≥ 5 of the 9 body–arm pairs have |τ| < 50 µs is not voice (`DAQ_CM_*`, counter `cm` in
+- common-mode rejection (live): a frame where ≥ 7 of the 9 body–arm pairs have |τ| < 30 µs is not voice (`DAQ_CM_*`, counter `cm` in
   the status line). The prototype has a signal common to all channels (pulses every ~0.2 s in a quiet room) that every algorithm
   otherwise places ~0.5 m straight below the array,
 - GCC-PHAT for the 15 pairs (12, 13, …, 56) evaluated directly at integer lags within the physical range + 2 samples

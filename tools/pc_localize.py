@@ -158,9 +158,9 @@ HISTORY_S = 3.0              # earlier results stay on the radar as dots for thi
 STEADY_VAD_WINDOW = 940      # frames (~30 s): steady VAD floor = minimum band energy over this window
 VAD_MARGIN_DB = 9.0          # same margin as the device
 VAD_ABS_FLOOR_DB = -17.0     # DAQ_VAD_ABS_FLOOR_DB: the steady floor never counts higher (a tone from the start)
-MIN_ELEVATION_DEG = -60.0    # DAQ_MIN_ELEVATION_DEG: A / B sources further down are interference (steady VAD only)
+MIN_ELEVATION_DEG = -75.0    # DAQ_MIN_ELEVATION_DEG: A / B sources further down are interference (steady VAD only)
 CONFIRM_HITS_BY_ALG = {"A": 4, "B": 6, "C": 6}   # E1b, as track.c; the group methods use the track.py default
-CM_TAU_US, CM_MIN_PAIRS = 50.0, 5   # DAQ_CM_*: common-mode interference (most body-arm delays ~0) is not voice
+CM_TAU_US, CM_MIN_PAIRS = 30.0, 7   # DAQ_CM_*: common-mode interference (most body-arm delays ~0) is not voice
 B_IN_FLIGHT = 2              # SRP-PHAT frames queued / running in the B process
 
 

@@ -104,12 +104,12 @@
  * frames, e.g. pulses every ~0.2 s) gives time differences ~0 for every pair, which the algorithms explain as a source
  * ~0.5 m straight below the array ("bottom of the sphere"). A frame where at least DAQ_CM_MIN_PAIRS of the 9 body-arm
  * pairs have |tau| < DAQ_CM_TAU_US is not voice. A real source makes that many body-arm delays ~0 only from almost
- * straight above / below, which is lost. Tuned on the prototype recordings of 26.11.2026: music while walking round the array 0/596 voice frames rejected, quiet room with taps 111/250. */
-#define DAQ_CM_TAU_US           50.0f
+ * straight above / below, which is lost. 26.11.2026: 5 pairs / 50 us rejected too much on the device, relaxed to 7 / 30 us. */
+#define DAQ_CM_TAU_US           30.0f
 /* Live: sources below this elevation are dropped (raw result and tracker input). Speakers next to a tripod at head
  * height are not that far down; what is (on the prototype: ~0.5 m straight below) is interference. -90 = off. */
-#define DAQ_MIN_ELEVATION_DEG   (-60.0f)
-#define DAQ_CM_MIN_PAIRS        5
+#define DAQ_MIN_ELEVATION_DEG   (-75.0f)
+#define DAQ_CM_MIN_PAIRS        7
 
 /*
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):
