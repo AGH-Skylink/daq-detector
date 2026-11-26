@@ -52,7 +52,8 @@ static esp_err_t pdm_init(void)
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = DAQ_DMA_DESC_NUM;
-    chan_cfg.dma_frame_num = DAQ_BLOCK_FRAMES;
+    chan_cfg.dma_frame_num = DAQ_DMA_FRAME_NUM;   /* multiple of 3: a lost DMA buffer drops whole frames (config.h) */
+    _Static_assert(DAQ_DMA_FRAME_NUM % 3 == 0, "DMA buffer must hold whole 6-channel frames");
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, NULL, &s_rx_chan), TAG, "i2s_new_channel");
 
     i2s_pdm_rx_config_t pdm_cfg = {

@@ -129,7 +129,8 @@ All tunable settings in one place.
 | `DAQ_SAMPLE_RATE_HZ` | 48000 | sample rate; PDM clock = 64 × fs = 3.072 MHz (mic limit 3.25 MHz). Use 32000 if the clock is unstable on long wires. |
 | `DAQ_NUM_CHANNELS` | 6 | number of microphones |
 | `DAQ_BLOCK_FRAMES` | 320 | frames per DMA buffer and per read; `frames × 6 × 2 B` must stay below 4092 B |
-| `DAQ_DMA_DESC_NUM` | 16 | number of DMA buffers (~107 ms of slack before `drop dma` grows) |
+| `DAQ_DMA_DESC_NUM` | 16 | number of DMA buffers (~110 ms of slack before `drop dma` grows) |
+| `DAQ_DMA_FRAME_NUM` | 330 | frames per DMA buffer for the driver; **must be a multiple of 3**, otherwise a lost DMA buffer (`drop dma`) rotates the channel order (seen 26.11.2026: a different mic order after every start) |
 | `DAQ_WARMUP_MS` | 100 | audio discarded after start (mic turn-on time and high-pass filter settling) |
 | `DAQ_PIN_PDM_CLK`, `DAQ_PIN_PDM_DIN0..2` | 4, 5, 6, 7 | PDM pins (variant A: 3 data lines) |
 | `DAQ_PIN_MIC_SEL` | `{17,18,8,9,14,21}` | SEL pin of M1..M6 |

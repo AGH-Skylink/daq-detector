@@ -6,7 +6,13 @@
 #define DAQ_SAMPLE_RATE_HZ      48000   /* PDM clock = 64 * fs = 3.072 MHz (MP34DT01-M max 3.25 MHz) */
 #define DAQ_NUM_CHANNELS        6
 #define DAQ_BLOCK_FRAMES        320     /* frames per DMA buffer / read: 320 * 6 ch * 2 B = 3840 B (< 4092 B limit) */
-#define DAQ_DMA_DESC_NUM        16      /* 16 * 320 frames = ~107 ms of DMA buffering */
+#define DAQ_DMA_DESC_NUM        16      /* 16 DMA buffers, ~110 ms of buffering */
+/* Frames per DMA buffer as given to the driver: MUST be a multiple of 3. The PDM RX driver sizes a DMA buffer as
+ * dma_frame_num x (its slot count, which need not be our 6) x 2 B; when a buffer is lost on overflow, a size that is
+ * not a whole number of 6-channel frames (12 B) shifts every later sample: the channels rotate (M1 -> M3 ...) and the
+ * order changed from one start / build to the next (26.11.2026). 330 x 2 slots x 2 B = 110 frames, 330 x 6 x 2 B =
+ * 3960 B (< 4092 B limit): whole frames in both cases. */
+#define DAQ_DMA_FRAME_NUM       330
 #define DAQ_WARMUP_MS           100     /* discarded after start: mic turn-on (10 ms) + HP filter settling */
 
 /*
