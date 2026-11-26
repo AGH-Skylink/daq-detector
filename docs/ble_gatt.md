@@ -42,8 +42,29 @@ Base: `da0cXXXX-7e4b-4c8a-9f2e-3b5d1a6c0e01`
 | `0005` | Device info | read | 73 B | static (changes after `07` / `08` / `09` / `0A` / geometry calibration) |
 | `0006` | Control | write, write without response | 1–3 B | on demand |
 | `0007` | Raw result (sources of the frame) | read, notify | 26 B | every hop (32 ms, ~31 Hz) |
+| `0008` | Scope (oscilloscope snapshot) | notify | chunks, 14 B header + int16 samples | `0B nn` (0 = off, default; max 5 Hz) |
 
 Notifications are enabled through the standard CCCD (`0x2902`).
+
+## Scope (`0008`), firmware 0.9.0
+
+Oscilloscope snapshot: `frames` (256) consecutive frames of all 6 mics at the full sample rate (48 kHz, 5.3 ms), raw
+16-bit samples after the channel map (M1..M6), interleaved `M1 M2 … M6 M1 …`. Only sent after `0B nn` with `nn` > 0 and while
+the characteristic is subscribed; the rate resets to 0 on disconnect. One snapshot (3072 B) is split into chunks of whole
+frames (114 samples = 19 frames at MTU 247), at most 4 chunks per 32 ms hop. `features` bit4 in Device info = Scope supported.
+
+| Offset | Type | Field | Notes |
+|---|---|---|---|
+| 0 | u8 | `version` | 1 |
+| 1 | u8 | `scope_id` | +1 per snapshot, wraps; all chunks of a snapshot share it |
+| 2 | u8 | `chunk_index` | 0 … `chunk_count − 1` |
+| 3 | u8 | `chunk_count` | |
+| 4 | u8 | `channels` | 6 |
+| 5 | u8 | reserved | 0 |
+| 6 | u16 | `frames` | frames per snapshot (256) |
+| 8 | u16 | `offset` | index of the first sample of this chunk in the interleaved snapshot |
+| 10 | u32 | `first_frame` | capture frame index of the snapshot (low 32 bits) |
+| 14 | i16[] | samples | `(len − 14) / 2` samples |
 
 ## Coordinate system
 
@@ -145,7 +166,7 @@ With MTU 247 the map is 3 notifications (236 B payload each).
 | 11 | u8 | `hop_ms` | Result period, 32 |
 | 12 | i16[6][3] | `mic_xyz_dmm` | M1..M6, x, y, z in **0.1 mm** (v1: mm) |
 | 48 | u8[19] | `pins` | GPIO numbers, 255 = unused: PDM CLK, DIN0, DIN1, DIN2, DIN3, SD SCK, SD MOSI, SD MISO, SD CS, button, I2C SDA, I2C SCL, LED, SEL M1, SEL M2, SEL M3, SEL M4, SEL M5, SEL M6 |
-| 67 | u8 | `features` | bit0 localization, bit1 SRP map, bit2 battery (INA219 found), bit3 identify (LED) |
+| 67 | u8 | `features` | bit0 localization, bit1 SRP map, bit2 battery (INA219 found), bit3 identify (LED), bit4 scope (0.9.0) |
 | 68 | u16 | `speed_of_sound_dmps` | 0.1 m/s, default 3430 |
 | 70 | u8 | `algorithm` | 0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC |
 | 71 | u8 | `output_mask` | bit0 Result (tracked), bit1 Raw result; default 3 |
@@ -167,6 +188,7 @@ The app shows features that are not implemented as placeholders.
 | `08 lo hi` | set speed of sound, u16 in 0.1 m/s (3000–3800), stored in NVS |
 | `09 nn` | BLE outputs, bit mask: bit0 Result (tracked), bit1 Raw result (0–3), stored in NVS |
 | `0A nn` | tracker mode `nn` (1 azimuth only, 2 azimuth × elevation, 3 elliptical gate), stored in NVS; restarts the tracker |
+| `0B nn` | scope snapshots per second `nn` (0 off, max 5), not stored, reset on disconnect |
 
 After `05`, `07`, `08`, `09`, `0A` the app re-reads Device info to show the stored values.
 

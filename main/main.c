@@ -166,8 +166,11 @@ static void run_diag(void)
     } else if (g_daq.dsp_frame_us == 0) {
         diag(DIAG_FAIL, "dsp", "no frame processed yet");
     } else {
-        diag(g_daq.dsp_frame_us > 25000 ? DIAG_WARN : DIAG_OK, "dsp", "%.1f ms per 32 ms frame, FFT %s, dropped %" PRIu32,
+        diag(g_daq.dsp_frame_us > 25000 ? DIAG_WARN : DIAG_OK, "dsp", "%.1f ms per 32 ms frame (core 1), FFT %s, dropped %" PRIu32,
              g_daq.dsp_frame_us / 1000.0, dsp_fft_mirrored() ? "mirrored" : "normal", g_daq.dsp_dropped_blocks);
+        /* core 0: loc_us is the time of the last localization (0 until the first voice frame) */
+        diag(g_daq.loc_dropped ? DIAG_WARN : DIAG_OK, "loc", "%.1f ms last localization (core 0), skipped %" PRIu32
+             " voice frames, lost %" PRIu32, g_daq.loc_us / 1000.0, g_daq.loc_skipped, g_daq.loc_dropped);
     }
 
     if (g_daq.sd_ready) {
@@ -284,19 +287,21 @@ static void print_status(void)
     if (dsp_replay_running()) {
         printf(" | replay %u%%", g_daq.replay_progress_pct);
     } else {
-        printf(" | dsp=%.1fms vad=%d", g_daq.dsp_frame_us / 1000.0, g_daq.dsp_voice);
+        printf(" | dsp=%.1fms loc=%.1fms vad=%d cm=%" PRIu32, g_daq.dsp_frame_us / 1000.0, g_daq.loc_us / 1000.0,
+               g_daq.dsp_voice, g_daq.dsp_common_mode);
         if (g_daq.frames_captured - g_daq.loc_frame < DAQ_SAMPLE_RATE_HZ && g_daq.loc_frame > 0) {
-            printf(" | src az=%.0f el=%.0f d=%.1fm n=%u (%.1fms)", g_daq.loc_az_deg, g_daq.loc_el_deg,
-                   g_daq.loc_dist_m, g_daq.loc_speakers, g_daq.loc_us / 1000.0);
+            printf(" | src az=%.0f el=%.0f d=%.1fm n=%u", g_daq.loc_az_deg, g_daq.loc_el_deg,
+                   g_daq.loc_dist_m, g_daq.loc_speakers);
         }
         printf(" | spk=%u", g_daq.trk_count);
         if (g_daq.trk_count) {
             printf(" az=%.0f", g_daq.trk_az_deg);
         }
     }
-    printf(" | drop dma=%" PRIu32 " sd=%" PRIu32 " usb=%" PRIu32 " dsp=%" PRIu32 " csv=%" PRIu32 "\n",
+    printf(" | drop dma=%" PRIu32 " sd=%" PRIu32 " usb=%" PRIu32 " dsp=%" PRIu32 " csv=%" PRIu32
+           " loc=%" PRIu32 " skip=%" PRIu32 "\n",
            g_daq.dma_overflows, g_daq.sd_dropped_blocks, g_daq.usb_dropped_blocks,
-           g_daq.dsp_dropped_blocks, g_daq.csv_dropped_lines);
+           g_daq.dsp_dropped_blocks, g_daq.csv_dropped_lines, g_daq.loc_dropped, g_daq.loc_skipped);
 }
 
 /*

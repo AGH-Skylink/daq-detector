@@ -65,7 +65,7 @@
 
 /* ---------- BLE (NimBLE, GATT "AudioLoc", see docs/ble_gatt.md) ---------- */
 #define DAQ_FW_VERSION_MAJOR    0
-#define DAQ_FW_VERSION_MINOR    8
+#define DAQ_FW_VERSION_MINOR    9
 #define DAQ_FW_VERSION_PATCH    0
 #define DAQ_BLE_NAME_PREFIX     "AudioLoc-"   /* + last 2 bytes of the BT MAC */
 #define DAQ_BLE_HOP_MS          32            /* Result notification period */
@@ -73,6 +73,8 @@
 #define DAQ_BLE_MAP_AZ_BINS     36            /* SRP map: 10 deg cells */
 #define DAQ_BLE_MAP_EL_BINS     18
 #define DAQ_BLE_MAP_RATE_HZ     5             /* default, changed by the app (0 = off, max 10), stored in NVS */
+#define DAQ_BLE_SCOPE_FRAMES    256           /* Scope (0008): frames per snapshot, 6 ch at full rate (5.3 ms, 3 kB) */
+#define DAQ_BLE_SCOPE_MAX_HZ    5             /* snapshots per second, set by the app (control 0x0B), not stored */
 #define DAQ_BLE_TEST_PATTERN    0             /* 1 = send a synthetic moving source and map */
 
 /* ---------- Localization defaults (runtime values live in NVS, see daq_settings_t) ---------- */
@@ -81,6 +83,29 @@
 #define DAQ_TRACKER_MODE_DEFAULT DAQ_TRACK_AZ          /* speaker tracker association (BLE control 0x0A, `trk N`) */
 #define DAQ_OUTPUT_MASK_DEFAULT (DAQ_OUT_TRACKED | DAQ_OUT_RAW)   /* BLE outputs (BLE control 0x09, `out N`) */
 #define DAQ_TRACK_MAX           4             /* tracks kept by the tracker (track.c) */
+
+/* DSP pipeline (dsp.c, 0.9.0): core 1 = capture + front end (FFT, VAD, GCC-PHAT), core 0 = localization (A / B / C),
+ * tracker, BLE result, CSV. Frames go from core 1 to core 0 through a queue; the spectra and correlations that B and C
+ * need travel in one of DAQ_DSP_SLOTS buffers (PSRAM, ~47 kB each). A voice frame that finds no free buffer (core 0
+ * still busy with earlier frames) is passed on without localization and counted in g_daq.loc_skipped. */
+#define DAQ_DSP_SLOTS           3
+#define DAQ_LOC_QUEUE           16            /* frames waiting for core 0 (~0.5 s) */
+#define DAQ_LOC_TASK_PRIO       3             /* core 0, below storage / stream / BLE host */
+/* Live VAD floor = quietest frame of the last DAQ_VAD_STEADY_FRAMES frames (940 = ~30 s, as tools/pc_localize.py
+ * --vad steady), so a steady source stays "voice". 0 = reference rule of daq-sim (floor rises 0.05 dB per frame:
+ * a steady sound stops being voice after ~6 s). Replay always uses the reference rule (comparison with Python). */
+#define DAQ_VAD_STEADY_FRAMES   940
+/* Live VAD: the floor never counts higher than this (band energy, dB as energy_db in the CSV). A source that plays from
+ * the start (a tone) would otherwise become the floor itself and never count as voice. Quiet room on the prototype
+ * (26.11.2026): -20 .. -14 dB, music at 1-2 m: -5 .. +8 dB. */
+#define DAQ_VAD_ABS_FLOOR_DB    (-17.0f)
+/* Common-mode interference (live): the same signal in all channels at the same time (seen on the prototype in quiet
+ * frames, e.g. pulses every ~0.2 s) gives time differences ~0 for every pair, which the algorithms explain as a source
+ * ~0.5 m straight below the array ("bottom of the sphere"). A frame where at least DAQ_CM_MIN_PAIRS of the 9 body-arm
+ * pairs have |tau| < DAQ_CM_TAU_US is not voice. A real source makes that many body-arm delays ~0 only from almost
+ * straight above / below, which is lost. Tuned on the prototype recordings of 26.11.2026: music while walking round the array 0/596 voice frames rejected, quiet room with taps 111/250. */
+#define DAQ_CM_TAU_US           50.0f
+#define DAQ_CM_MIN_PAIRS        5
 
 /*
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):

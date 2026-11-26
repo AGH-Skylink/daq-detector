@@ -1,10 +1,15 @@
 /*
  * Algorithm C: broadband MUSIC on the small triangle M1-M3 (azimuth only, speaker count from MDL).
- * Port of daq-sim/daq_sim/music.py (the specification is in its docstring). Called by dsp.c for EVERY frame:
+ * Port of daq-sim/daq_sim/music.py (the specification is in its docstring). Called for EVERY frame (core 0, dsp.c):
  * the covariance decays also without voice; a result is produced only for voice frames.
  *
- * Covariances, eigen-decomposition (complex Jacobi) and the pseudospectrum are computed in double; the steering
- * table [band][az][mic] is float in PSRAM, rebuilt when the geometry or the speed of sound changes.
+ * Number types (0.9.0): everything in float. The ESP32-S3 FPU is single precision only; in double (software) the
+ * 40 eigen-decompositions and the 360 x 40 pseudospectrum took ~0.3 s per voice frame, now ~10 ms. The snapshots are
+ * normalised (|x| = 1) and averaged over ~16 frames, so float keeps ~6 significant digits of every covariance entry,
+ * far more than the noise allows; the results differ from the float64 Python reference by hundredths of a degree.
+ *
+ * Pseudospectrum: for a unit-modulus steering vector a and the Hermitian noise projector P,
+ * a^H P a = tr P + 2 Re sum_{i<j} P_ij conj(a_i) a_j, so the table keeps z_ij = conj(a_i) a_j for the 3 mic pairs.
  */
 #include <math.h>
 #include <string.h>
@@ -13,52 +18,73 @@
 #include "daq.h"
 
 #define MU_N_MICS        3
+#define MU_N_PAIRS       3              /* (0,1), (0,2), (1,2) */
 #define MU_N_BANDS       40
-#define AVG_FRAMES    16
-#define LAMBDA        (1.0 - 1.0 / AVG_FRAMES)
-#define MIN_WEIGHT    4.0
-#define MDL_PENALTY   1.0
+#define AVG_FRAMES       16
+#define LAMBDA           (1.0f - 1.0f / AVG_FRAMES)
+#define MIN_WEIGHT       4.0f
+#define MDL_PENALTY      1.0f
 #define MU_N_AZ          360
 #define MU_BAND_LO_HZ    300.0
 #define MU_BAND_HI_HZ    2800.0
-#define DEN_MIN       1e-6
+#define DEN_MIN          1e-6f
+#define JACOBI_SWEEPS    10
+
+static const uint8_t MP_I[MU_N_PAIRS] = { 0, 0, 1 };
+static const uint8_t MP_J[MU_N_PAIRS] = { 1, 2, 2 };
 
 typedef struct {
-    double re[MU_N_MICS][MU_N_MICS], im[MU_N_MICS][MU_N_MICS];
+    float re[MU_N_MICS][MU_N_MICS], im[MU_N_MICS][MU_N_MICS];
 } cmat_t;
 
 static cmat_t   s_R[MU_N_BANDS];
-static double   s_w;
+static float    s_w;
 static int      s_bin[MU_N_BANDS];              /* FFT bin of each band */
-static double   s_freq[MU_N_BANDS];
-static float   *s_steer;                     /* [band][az][mic][re, im], PSRAM */
+static float    s_freq[MU_N_BANDS];
+static float   *s_z;                            /* [band][az][pair][re, im] = conj(a_i) a_j, PSRAM */
 static uint32_t s_version = UINT32_MAX;
-static double   s_spec[MU_N_AZ];
+static float    s_spec[MU_N_AZ];
+static cmat_t   s_P[MU_N_BANDS];                /* noise-subspace projector per band, P = En En^H */
+
+/* Steering phases of the 3 mics for azimuth az (deg) at frequency f */
+static void steer(float az_deg, float f, float are[MU_N_MICS], float aim[MU_N_MICS])
+{
+    float ux = cosf(az_deg * (float)M_PI / 180.0f), uy = sinf(az_deg * (float)M_PI / 180.0f);
+    float k = 2.0f * (float)M_PI * f / g_settings.speed_of_sound_mps;
+    for (int m = 0; m < MU_N_MICS; m++) {
+        float proj = (ux * g_settings.mic_xyz_mm[m][0] + uy * g_settings.mic_xyz_mm[m][1]) / 1000.0f;
+        are[m] = cosf(k * proj);
+        aim[m] = sinf(k * proj);
+    }
+}
+
+static void pair_products(const float are[MU_N_MICS], const float aim[MU_N_MICS], float z[2 * MU_N_PAIRS])
+{
+    for (int q = 0; q < MU_N_PAIRS; q++) {
+        int i = MP_I[q], j = MP_J[q];
+        z[2 * q] = are[i] * are[j] + aim[i] * aim[j];        /* conj(a_i) a_j */
+        z[2 * q + 1] = are[i] * aim[j] - aim[i] * are[j];
+    }
+}
 
 static bool build_tables(void)
 {
-    if (!s_steer) {
-        s_steer = heap_caps_malloc(sizeof(float) * 2 * MU_N_BANDS * MU_N_AZ * MU_N_MICS, MALLOC_CAP_SPIRAM);
-        if (!s_steer) {
+    if (!s_z) {
+        s_z = heap_caps_malloc(sizeof(float) * 2 * MU_N_PAIRS * MU_N_BANDS * MU_N_AZ, MALLOC_CAP_SPIRAM);
+        if (!s_z) {
             return false;
         }
     }
     int kc_lo = (int)ceil(MU_BAND_LO_HZ * DSP_FRAME_LEN / DAQ_SAMPLE_RATE_HZ);
     int kc_hi = (int)floor(MU_BAND_HI_HZ * DSP_FRAME_LEN / DAQ_SAMPLE_RATE_HZ);
     int n = kc_hi - kc_lo + 1;
-    double c = g_settings.speed_of_sound_mps;
     for (int b = 0; b < MU_N_BANDS; b++) {
         s_bin[b] = kc_lo + (b * (n - 1) + (MU_N_BANDS - 1) / 2) / (MU_N_BANDS - 1);
-        s_freq[b] = (double)s_bin[b] * DAQ_SAMPLE_RATE_HZ / DSP_FRAME_LEN;
+        s_freq[b] = (float)s_bin[b] * DAQ_SAMPLE_RATE_HZ / DSP_FRAME_LEN;
         for (int a = 0; a < MU_N_AZ; a++) {
-            double ux = cos(a * M_PI / 180.0), uy = sin(a * M_PI / 180.0);
-            for (int m = 0; m < MU_N_MICS; m++) {
-                double proj = (ux * g_settings.mic_xyz_mm[m][0] + uy * g_settings.mic_xyz_mm[m][1]) / 1000.0;
-                double ph = 2.0 * M_PI * s_freq[b] * proj / c;
-                float *p = &s_steer[((b * MU_N_AZ + a) * MU_N_MICS + m) * 2];
-                p[0] = (float)cos(ph);
-                p[1] = (float)sin(ph);
-            }
+            float are[MU_N_MICS], aim[MU_N_MICS];
+            steer((float)a, s_freq[b], are, aim);
+            pair_products(are, aim, &s_z[(b * MU_N_AZ + a) * 2 * MU_N_PAIRS]);
         }
     }
     s_version = g_daq.settings_version;
@@ -66,22 +92,22 @@ static bool build_tables(void)
 }
 
 /* Hermitian 3 x 3 eigen-decomposition (cyclic complex Jacobi). Eigenvalues ascending in w, eigenvectors in columns of V. */
-static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU_N_MICS], double vim[MU_N_MICS][MU_N_MICS])
+static void eig3(const cmat_t *A0, float w[MU_N_MICS], float vre[MU_N_MICS][MU_N_MICS], float vim[MU_N_MICS][MU_N_MICS])
 {
-    double ar[MU_N_MICS][MU_N_MICS], ai[MU_N_MICS][MU_N_MICS];
+    float ar[MU_N_MICS][MU_N_MICS], ai[MU_N_MICS][MU_N_MICS];
     memcpy(ar, A0->re, sizeof(ar));
     memcpy(ai, A0->im, sizeof(ai));
     for (int i = 0; i < MU_N_MICS; i++) {
         for (int j = 0; j < MU_N_MICS; j++) {
-            vre[i][j] = i == j ? 1.0 : 0.0;
-            vim[i][j] = 0.0;
+            vre[i][j] = i == j ? 1.0f : 0.0f;
+            vim[i][j] = 0.0f;
         }
     }
-    for (int sweep = 0; sweep < 20; sweep++) {
-        double off = 0.0, diag = 0.0;
+    for (int sweep = 0; sweep < JACOBI_SWEEPS; sweep++) {
+        float off = 0.0f, diag = 0.0f;
         for (int i = 0; i < MU_N_MICS; i++) {
             for (int j = 0; j < MU_N_MICS; j++) {
-                double v = ar[i][j] * ar[i][j] + ai[i][j] * ai[i][j];
+                float v = ar[i][j] * ar[i][j] + ai[i][j] * ai[i][j];
                 if (i == j) {
                     diag += v;
                 } else {
@@ -89,22 +115,22 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
                 }
             }
         }
-        if (off <= 1e-30 * (diag > 1e-300 ? diag : 1e-300)) {
+        if (off <= 1e-12f * (diag > 1e-30f ? diag : 1e-30f)) {   /* ~ float rounding level */
             break;
         }
         for (int p = 0; p < MU_N_MICS - 1; p++) {
             for (int q = p + 1; q < MU_N_MICS; q++) {
-                double r = hypot(ar[p][q], ai[p][q]);
-                if (r == 0.0) {
+                float r = hypotf(ar[p][q], ai[p][q]);
+                if (r == 0.0f) {
                     continue;
                 }
-                double er = ar[p][q] / r, ei = ai[p][q] / r;
-                double th = 0.5 * atan2(2.0 * r, ar[q][q] - ar[p][p]);
-                double c = cos(th), s = sin(th);
+                float er = ar[p][q] / r, ei = ai[p][q] / r;
+                float th = 0.5f * atan2f(2.0f * r, ar[q][q] - ar[p][p]);
+                float c = cosf(th), s = sinf(th);
                 /* J: J[p][p] = c, J[q][q] = c, J[p][q] = s e, J[q][p] = -s conj(e); A = J^H A J, V = V J */
-                double jr[MU_N_MICS][MU_N_MICS] = { { 0 } }, ji[MU_N_MICS][MU_N_MICS] = { { 0 } };
+                float jr[MU_N_MICS][MU_N_MICS] = { { 0 } }, ji[MU_N_MICS][MU_N_MICS] = { { 0 } };
                 for (int i = 0; i < MU_N_MICS; i++) {
-                    jr[i][i] = 1.0;
+                    jr[i][i] = 1.0f;
                 }
                 jr[p][p] = c;
                 jr[q][q] = c;
@@ -112,10 +138,10 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
                 ji[p][q] = s * ei;
                 jr[q][p] = -s * er;
                 ji[q][p] = s * ei;
-                double tr[MU_N_MICS][MU_N_MICS], ti[MU_N_MICS][MU_N_MICS];
+                float tr[MU_N_MICS][MU_N_MICS], ti[MU_N_MICS][MU_N_MICS];
                 for (int i = 0; i < MU_N_MICS; i++) {          /* T = A J */
                     for (int j = 0; j < MU_N_MICS; j++) {
-                        double sr = 0.0, si = 0.0;
+                        float sr = 0.0f, si = 0.0f;
                         for (int k = 0; k < MU_N_MICS; k++) {
                             sr += ar[i][k] * jr[k][j] - ai[i][k] * ji[k][j];
                             si += ar[i][k] * ji[k][j] + ai[i][k] * jr[k][j];
@@ -126,7 +152,7 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
                 }
                 for (int i = 0; i < MU_N_MICS; i++) {          /* A = J^H T */
                     for (int j = 0; j < MU_N_MICS; j++) {
-                        double sr = 0.0, si = 0.0;
+                        float sr = 0.0f, si = 0.0f;
                         for (int k = 0; k < MU_N_MICS; k++) {
                             sr += jr[k][i] * tr[k][j] + ji[k][i] * ti[k][j];
                             si += jr[k][i] * ti[k][j] - ji[k][i] * tr[k][j];
@@ -136,9 +162,9 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
                     }
                 }
                 for (int i = 0; i < MU_N_MICS; i++) {          /* V = V J */
-                    double rr[MU_N_MICS], ri[MU_N_MICS];
+                    float rr[MU_N_MICS], ri[MU_N_MICS];
                     for (int j = 0; j < MU_N_MICS; j++) {
-                        double sr = 0.0, si = 0.0;
+                        float sr = 0.0f, si = 0.0f;
                         for (int k = 0; k < MU_N_MICS; k++) {
                             sr += vre[i][k] * jr[k][j] - vim[i][k] * ji[k][j];
                             si += vre[i][k] * ji[k][j] + vim[i][k] * jr[k][j];
@@ -161,7 +187,7 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
             idx[j - 1] = t;
         }
     }
-    double sr[MU_N_MICS][MU_N_MICS], si[MU_N_MICS][MU_N_MICS];
+    float sr[MU_N_MICS][MU_N_MICS], si[MU_N_MICS][MU_N_MICS];
     for (int j = 0; j < MU_N_MICS; j++) {
         w[j] = ar[idx[j]][idx[j]];
         for (int i = 0; i < MU_N_MICS; i++) {
@@ -173,38 +199,26 @@ static void eig3(const cmat_t *A0, double w[MU_N_MICS], double vre[MU_N_MICS][MU
     memcpy(vim, si, sizeof(si));
 }
 
-/* Noise-subspace projector per band: P = En En^H (Hermitian) */
-static cmat_t s_P[MU_N_BANDS];
-
-/* d_b(a) = a^H P a / M for a steering vector given by its float table entry or computed values */
-static double den(int b, const double *are, const double *aim)
+/* d_b = a^H P a / M from the pair products z_ij = conj(a_i) a_j (|a_i| = 1) */
+static inline float den(int b, const float z[2 * MU_N_PAIRS])
 {
     const cmat_t *P = &s_P[b];
-    double sum = 0.0;
-    for (int i = 0; i < MU_N_MICS; i++) {
-        for (int j = 0; j < MU_N_MICS; j++) {
-            /* conj(a_i) P_ij a_j, real part */
-            double pr = P->re[i][j] * are[j] - P->im[i][j] * aim[j];
-            double pi = P->re[i][j] * aim[j] + P->im[i][j] * are[j];
-            sum += are[i] * pr + aim[i] * pi;
-        }
+    float sum = P->re[0][0] + P->re[1][1] + P->re[2][2];
+    for (int q = 0; q < MU_N_PAIRS; q++) {
+        int i = MP_I[q], j = MP_J[q];
+        sum += 2.0f * (P->re[i][j] * z[2 * q] - P->im[i][j] * z[2 * q + 1]);
     }
     return sum / MU_N_MICS;
 }
 
-static double mean_den_at(double az_deg)
+static float mean_den_at(float az_deg)
 {
-    double ux = cos(az_deg * M_PI / 180.0), uy = sin(az_deg * M_PI / 180.0), c = g_settings.speed_of_sound_mps;
-    double total = 0.0;
+    float total = 0.0f;
     for (int b = 0; b < MU_N_BANDS; b++) {
-        double are[MU_N_MICS], aim[MU_N_MICS];
-        for (int m = 0; m < MU_N_MICS; m++) {
-            double proj = (ux * g_settings.mic_xyz_mm[m][0] + uy * g_settings.mic_xyz_mm[m][1]) / 1000.0;
-            double ph = 2.0 * M_PI * s_freq[b] * proj / c;
-            are[m] = cos(ph);
-            aim[m] = sin(ph);
-        }
-        total += den(b, are, aim);
+        float are[MU_N_MICS], aim[MU_N_MICS], z[2 * MU_N_PAIRS];
+        steer(az_deg, s_freq[b], are, aim);
+        pair_products(are, aim, z);
+        total += den(b, z);
     }
     return total / MU_N_BANDS;
 }
@@ -212,7 +226,7 @@ static double mean_den_at(double az_deg)
 void music_reset(void)
 {
     memset(s_R, 0, sizeof(s_R));
-    s_w = 0.0;
+    s_w = 0.0f;
 }
 
 bool localize_c(const dsp_result_t *r, loc_result_t *out)
@@ -232,23 +246,23 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
         }
     }
     s_w *= LAMBDA;
-    if (!r->voice) {
+    if (!r->voice || !r->xr[0]) {
         return false;
     }
 
     /* covariance update: whitened snapshot of each band's bin */
     for (int b = 0; b < MU_N_BANDS; b++) {
         int k = s_bin[b] - r->k_lo;
-        double xr[MU_N_MICS], xi[MU_N_MICS], e = 0.0;
+        float xr[MU_N_MICS], xi[MU_N_MICS], e = 0.0f;
         for (int m = 0; m < MU_N_MICS; m++) {
             xr[m] = r->xr[m][k];
             xi[m] = r->xi[m][k];
             e += xr[m] * xr[m] + xi[m] * xi[m];
         }
-        if (e <= 1e-20) {
+        if (e <= 1e-20f) {
             continue;
         }
-        double s = 1.0 / sqrt(e);
+        float s = 1.0f / sqrtf(e);
         for (int m = 0; m < MU_N_MICS; m++) {
             xr[m] *= s;
             xi[m] *= s;
@@ -260,32 +274,32 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
             }
         }
     }
-    s_w += 1.0;
+    s_w += 1.0f;
     if (s_w < MIN_WEIGHT) {
         return true;
     }
 
     /* eigen-decomposition and MDL, k = 1 or 2 */
-    static double w[MU_N_BANDS][MU_N_MICS], vre[MU_N_BANDS][MU_N_MICS][MU_N_MICS], vim[MU_N_BANDS][MU_N_MICS][MU_N_MICS];
-    double mdl[3] = { INFINITY, 0.0, 0.0 };
-    double logn = log(s_w);
+    static float w[MU_N_BANDS][MU_N_MICS], vre[MU_N_BANDS][MU_N_MICS][MU_N_MICS], vim[MU_N_BANDS][MU_N_MICS][MU_N_MICS];
+    float mdl[3] = { INFINITY, 0.0f, 0.0f };
+    float logn = logf(s_w);
     for (int b = 0; b < MU_N_BANDS; b++) {
         eig3(&s_R[b], w[b], vre[b], vim[b]);
-        double lam[MU_N_MICS] = { w[b][2], w[b][1], w[b][0] };   /* descending */
+        float lam[MU_N_MICS] = { w[b][2], w[b][1], w[b][0] };   /* descending */
         for (int i = 0; i < MU_N_MICS; i++) {
-            if (lam[i] < 1e-12 * lam[0]) {
-                lam[i] = 1e-12 * lam[0];
+            if (lam[i] < 1e-12f * lam[0]) {
+                lam[i] = 1e-12f * lam[0];
             }
         }
         for (int k = 1; k <= 2; k++) {
-            double sl = 0.0, sa = 0.0;
+            float sl = 0.0f, sa = 0.0f;
             for (int i = k; i < MU_N_MICS; i++) {
-                sl += log(lam[i]);
+                sl += logf(lam[i]);
                 sa += lam[i];
             }
             int t = MU_N_MICS - k;
-            double ratio = exp(sl / t) / (sa / t);
-            mdl[k] += -s_w * t * log(ratio) + MDL_PENALTY * 0.5 * k * (2 * MU_N_MICS - k) * logn;
+            float log_ratio = sl / t - logf(sa / t);              /* ln(geometric / arithmetic mean) */
+            mdl[k] += -s_w * t * log_ratio + MDL_PENALTY * 0.5f * k * (2 * MU_N_MICS - k) * logn;
         }
     }
     int count = mdl[2] < mdl[1] ? 2 : 1;
@@ -305,12 +319,10 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
 
     /* pseudospectrum on the 1 deg azimuth grid */
     for (int a = 0; a < MU_N_AZ; a++) {
-        double sum = 0.0;
+        float sum = 0.0f;
         for (int b = 0; b < MU_N_BANDS; b++) {
-            const float *p = &s_steer[(b * MU_N_AZ + a) * MU_N_MICS * 2];
-            double are[MU_N_MICS] = { p[0], p[2], p[4] }, aim[MU_N_MICS] = { p[1], p[3], p[5] };
-            double d = den(b, are, aim);
-            sum += 1.0 / (d > DEN_MIN ? d : DEN_MIN);
+            float d = den(b, &s_z[(b * MU_N_AZ + a) * 2 * MU_N_PAIRS]);
+            sum += 1.0f / (d > DEN_MIN ? d : DEN_MIN);
         }
         s_spec[a] = sum / MU_N_BANDS;
     }
@@ -318,7 +330,7 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
     /* the `count` largest local maxima, parabolic refinement */
     int best[2] = { -1, -1 };
     for (int a = 0; a < MU_N_AZ; a++) {
-        double y = s_spec[a];
+        float y = s_spec[a];
         if (!(y > s_spec[(a + MU_N_AZ - 1) % MU_N_AZ] && y >= s_spec[(a + 1) % MU_N_AZ])) {
             continue;
         }
@@ -335,17 +347,17 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
         if (a < 0) {
             break;
         }
-        double ym = s_spec[(a + MU_N_AZ - 1) % MU_N_AZ], y0 = s_spec[a], yp = s_spec[(a + 1) % MU_N_AZ];
-        double d = ym - 2.0 * y0 + yp;
-        double delta = d != 0.0 ? 0.5 * (ym - yp) / d : 0.0;
-        double az = fmod(a + delta, 360.0);
-        if (az < 0.0) {
-            az += 360.0;
+        float ym = s_spec[(a + MU_N_AZ - 1) % MU_N_AZ], y0 = s_spec[a], yp = s_spec[(a + 1) % MU_N_AZ];
+        float d = ym - 2.0f * y0 + yp;
+        float delta = d != 0.0f ? 0.5f * (ym - yp) / d : 0.0f;
+        float az = fmodf(a + delta, 360.0f);
+        if (az < 0.0f) {
+            az += 360.0f;
         }
-        double conf = 1.0 - mean_den_at(az);
+        float conf = 1.0f - mean_den_at(az);
         out->src[n++] = (loc_source_t) {
-            .az_deg = (float)az, .el_deg = 0.0f, .dist_m = 0.0f,
-            .confidence = (float)(conf < 0.0 ? 0.0 : (conf > 1.0 ? 1.0 : conf)), .kind = 'D',
+            .az_deg = az, .el_deg = 0.0f, .dist_m = 0.0f,
+            .confidence = conf < 0.0f ? 0.0f : (conf > 1.0f ? 1.0f : conf), .kind = 'D',
         };
     }
     out->n_sources = (uint8_t)n;

@@ -5,6 +5,8 @@
  * Localization output comes from dsp.c: ble_publish_result() (confirmed tracks, Result 0002),
  * ble_publish_raw() (sources of every frame, Raw result 0007) and ble_publish_map() (SRP map, algorithm B).
  * Which of the two results is produced is chosen by g_settings.output_mask (control 0x09).
+ * Scope (0008): oscilloscope snapshots of the raw samples (DAQ_BLE_SCOPE_FRAMES frames of M1..M6 at 48 kHz), requested
+ * from capture_task with a flag (ble_offer_scope), sent in chunks of at most SCOPE_CHUNKS_PER_HOP per 32 ms hop.
  * DAQ_BLE_TEST_PATTERN 1 sends a synthetic moving source instead.
  */
 #include <math.h>
@@ -29,6 +31,10 @@ static const char *TAG = "ble";
 /* Frame layout versions (docs/ble_gatt.md); bump when a layout changes */
 #define RESULT_VERSION     2       /* 2: byte 7 of a source = track id */
 #define MAP_VERSION        1
+#define SCOPE_VERSION      1
+#define SCOPE_HEADER_LEN   14
+#define SCOPE_SAMPLES      (DAQ_BLE_SCOPE_FRAMES * DAQ_NUM_CHANNELS)
+#define SCOPE_CHUNKS_PER_HOP 4     /* spread a snapshot over a few hops, so the NimBLE buffers do not run out */
 #define DIAG_VERSION       2
 #define INFO_VERSION       3       /* 3: + output mask, tracker mode */
 #define RESULT_LEN         26
@@ -45,6 +51,7 @@ static const char *TAG = "ble";
 #define FEATURE_SRP_MAP      0x02
 #define FEATURE_BATTERY      0x04
 #define FEATURE_IDENTIFY     0x08
+#define FEATURE_SCOPE        0x10
 
 /* da0cXXXX-7e4b-4c8a-9f2e-3b5d1a6c0e01, bytes in little-endian order */
 #define AUDIOLOC_UUID(x) BLE_UUID128_INIT(0x01, 0x0e, 0x6c, 0x1a, 0x5d, 0x3b, 0x2e, 0x9f, \
@@ -57,15 +64,16 @@ static const ble_uuid128_t s_uuid_diag    = AUDIOLOC_UUID(0x04);
 static const ble_uuid128_t s_uuid_info    = AUDIOLOC_UUID(0x05);
 static const ble_uuid128_t s_uuid_control = AUDIOLOC_UUID(0x06);
 static const ble_uuid128_t s_uuid_raw     = AUDIOLOC_UUID(0x07);
+static const ble_uuid128_t s_uuid_scope   = AUDIOLOC_UUID(0x08);
 
-enum { CHR_RESULT, CHR_MAP, CHR_DIAG, CHR_INFO, CHR_CONTROL, CHR_RAW };
+enum { CHR_RESULT, CHR_MAP, CHR_DIAG, CHR_INFO, CHR_CONTROL, CHR_RAW, CHR_SCOPE };
 
-static uint16_t s_h_result, s_h_map, s_h_diag, s_h_raw;
+static uint16_t s_h_result, s_h_map, s_h_diag, s_h_raw, s_h_scope;
 
 /* Connection state, owned by the NimBLE host task */
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile uint16_t s_mtu = BLE_ATT_MTU_DFLT;
-static volatile bool s_sub_result, s_sub_map, s_sub_diag, s_sub_raw;
+static volatile bool s_sub_result, s_sub_map, s_sub_diag, s_sub_raw, s_sub_scope;
 static uint8_t s_own_addr_type;
 static char s_name[24] = DAQ_BLE_NAME_PREFIX "0000";
 
@@ -85,6 +93,14 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static result_slot_t s_tracked, s_raw;   /* Result (0002), Raw result (0007) */
 static uint8_t s_map[MAP_LEN];
 static bool s_map_fresh;
+
+/* Scope snapshot handshake: BLE task -> REQUESTED, capture_task copies a block -> READY, BLE task sends -> IDLE */
+enum { SCOPE_IDLE, SCOPE_REQUESTED, SCOPE_READY };
+static volatile int s_scope_state = SCOPE_IDLE;
+static volatile uint8_t s_scope_rate_hz;     /* 0 = off; control 0x0B, reset on disconnect */
+static int16_t s_scope_buf[SCOPE_SAMPLES];
+_Static_assert(DAQ_BLE_SCOPE_FRAMES <= DAQ_BLOCK_FRAMES, "a scope snapshot is taken from one capture block");
+static uint32_t s_scope_first_frame;
 
 static void advertise(void);
 
@@ -217,7 +233,7 @@ static void build_info(uint8_t out[INFO_LEN])
               (g_settings.algorithm >= DAQ_ALG_A_GCC_LS && g_settings.algorithm <= DAQ_ALG_C_MUSIC ? FEATURE_LOCALIZATION : 0) |
               (g_settings.algorithm == DAQ_ALG_B_SRP ? FEATURE_SRP_MAP : 0) |
               (g_daq.battery_present ? FEATURE_BATTERY : 0) |
-              (g_daq.led_present ? FEATURE_IDENTIFY : 0);
+              (g_daq.led_present ? FEATURE_IDENTIFY : 0) | FEATURE_SCOPE;
     put_u16(&out[68], (uint16_t)lroundf(g_settings.speed_of_sound_mps * 10.0f));   /* 0.1 m/s */
     out[70] = g_settings.algorithm;
     out[71] = g_settings.output_mask;
@@ -291,6 +307,13 @@ static int handle_control(const uint8_t *cmd, uint16_t n)
             return ATT_ERR_APP;
         }
         ESP_LOGI(TAG, "tracker mode %u", cmd[1]);
+        break;
+    case 0x0B:
+        if (n != 2) {
+            return ATT_ERR_APP;
+        }
+        s_scope_rate_hz = cmd[1] > DAQ_BLE_SCOPE_MAX_HZ ? DAQ_BLE_SCOPE_MAX_HZ : cmd[1];
+        ESP_LOGI(TAG, "scope %u Hz", s_scope_rate_hz);
         break;
     default:
         return ATT_ERR_APP;
@@ -374,6 +397,13 @@ static const struct ble_gatt_svc_def s_svcs[] = {
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
                 .val_handle = &s_h_raw,
             },
+            {
+                .uuid = &s_uuid_scope.u,
+                .access_cb = chr_access,
+                .arg = (void *)(intptr_t)CHR_SCOPE,
+                .flags = BLE_GATT_CHR_F_NOTIFY,
+                .val_handle = &s_h_scope,
+            },
             { 0 },
         },
     },
@@ -398,7 +428,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnected (reason 0x%x)", event->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        s_sub_result = s_sub_map = s_sub_diag = s_sub_raw = false;
+        s_sub_result = s_sub_map = s_sub_diag = s_sub_raw = s_sub_scope = false;
+        s_scope_rate_hz = 0;
         g_daq.ble_connected = false;
         advertise();
         break;
@@ -411,6 +442,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_sub_diag = event->subscribe.cur_notify;
         } else if (event->subscribe.attr_handle == s_h_raw) {
             s_sub_raw = event->subscribe.cur_notify;
+        } else if (event->subscribe.attr_handle == s_h_scope) {
+            s_sub_scope = event->subscribe.cur_notify;
         }
         break;
     case BLE_GAP_EVENT_MTU:
@@ -547,6 +580,46 @@ static bool send_map(void)
     return true;
 }
 
+/* Sends up to SCOPE_CHUNKS_PER_HOP chunks of the ready snapshot; returns true when the snapshot is complete */
+static bool send_scope_chunks(void)
+{
+    static uint8_t scope_id;
+    static int next_chunk;
+    uint8_t chunk[SCOPE_HEADER_LEN + 240];
+    int per_chunk = ((int)s_mtu - 3 - SCOPE_HEADER_LEN) / 2;          /* samples */
+    if (per_chunk > 240 / 2) {
+        per_chunk = 240 / 2;
+    }
+    per_chunk -= per_chunk % DAQ_NUM_CHANNELS;                         /* whole frames only */
+    if (per_chunk <= 0) {
+        return true;                                                   /* MTU too small: drop the snapshot */
+    }
+    int count = (SCOPE_SAMPLES + per_chunk - 1) / per_chunk;
+    for (int k = 0; k < SCOPE_CHUNKS_PER_HOP && next_chunk < count; k++, next_chunk++) {
+        int offset = next_chunk * per_chunk;
+        int n = SCOPE_SAMPLES - offset < per_chunk ? SCOPE_SAMPLES - offset : per_chunk;
+        chunk[0] = SCOPE_VERSION;
+        chunk[1] = scope_id;
+        chunk[2] = (uint8_t)next_chunk;
+        chunk[3] = (uint8_t)count;
+        chunk[4] = DAQ_NUM_CHANNELS;
+        chunk[5] = 0;
+        put_u16(&chunk[6], DAQ_BLE_SCOPE_FRAMES);
+        put_u16(&chunk[8], (uint16_t)offset);                          /* interleaved sample index */
+        put_u32(&chunk[10], s_scope_first_frame);
+        for (int i = 0; i < n; i++) {
+            put_u16(&chunk[SCOPE_HEADER_LEN + 2 * i], (uint16_t)s_scope_buf[offset + i]);
+        }
+        notify(s_h_scope, chunk, SCOPE_HEADER_LEN + 2 * n);
+    }
+    if (next_chunk < count) {
+        return false;
+    }
+    next_chunk = 0;
+    scope_id++;
+    return true;
+}
+
 #if DAQ_BLE_TEST_PATTERN
 /* One synthetic source circling the array at 20 deg/s, elevation +-20 deg, and a matching map */
 static void test_pattern_update(void)
@@ -595,6 +668,7 @@ static void ble_task(void *arg)
     TickType_t last_wake = xTaskGetTickCount();
     TickType_t last_diag = last_wake;
     TickType_t last_map = last_wake;
+    TickType_t last_scope = last_wake;
 
     while (true) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(DAQ_BLE_HOP_MS));
@@ -626,6 +700,17 @@ static void ble_task(void *arg)
                 last_map = now;
             }
         }
+        uint8_t scope_rate = s_scope_rate_hz;
+        if (!s_sub_scope || scope_rate == 0) {
+            s_scope_state = SCOPE_IDLE;
+        } else if (s_scope_state == SCOPE_READY) {
+            if (send_scope_chunks()) {
+                s_scope_state = SCOPE_IDLE;
+            }
+        } else if (s_scope_state == SCOPE_IDLE && now - last_scope >= pdMS_TO_TICKS(1000 / scope_rate)) {
+            last_scope = now;
+            s_scope_state = SCOPE_REQUESTED;
+        }
     }
 }
 
@@ -653,6 +738,17 @@ void ble_publish_result(const daq_source_t *sources, int n_sources, int speaker_
 void ble_publish_raw(const daq_source_t *sources, int n_sources, int speaker_count)
 {
     publish_slot(&s_raw, sources, n_sources, speaker_count);
+}
+
+void ble_offer_scope(const int16_t *block, uint64_t first_frame)
+{
+    if (s_scope_state != SCOPE_REQUESTED) {
+        return;
+    }
+    memcpy(s_scope_buf, block, sizeof(s_scope_buf));   /* first DAQ_BLE_SCOPE_FRAMES frames of the block */
+    s_scope_first_frame = (uint32_t)first_frame;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    s_scope_state = SCOPE_READY;
 }
 
 void ble_publish_map(const uint8_t *map, size_t len)

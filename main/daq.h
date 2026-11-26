@@ -40,10 +40,13 @@ typedef struct {
     volatile uint32_t dsp_frame_us;       /* processing time of the last frame */
     volatile bool     dsp_voice;          /* VAD of the last frame */
     volatile uint32_t dsp_dropped_blocks; /* blocks not accepted by the DSP queue */
+    volatile uint32_t dsp_common_mode;    /* live frames rejected as common-mode interference (DAQ_CM_*) */
     volatile uint32_t csv_dropped_lines;  /* CSV lines not accepted by the storage ring */
     volatile uint8_t  replay_progress_pct;
     /* localization (localize.c), last valid position */
-    volatile uint32_t loc_us;             /* time of the last localization call */
+    volatile uint32_t loc_us;             /* time of the last localization call (core 0) */
+    volatile uint32_t loc_skipped;        /* voice frames passed on without localization (core 0 busy) */
+    volatile uint32_t loc_dropped;        /* frames lost because the core 0 queue was full */
     volatile uint32_t settings_version;   /* incremented on every settings change (geometry tables) */
     volatile uint8_t  loc_speakers;
     volatile float    loc_az_deg, loc_el_deg, loc_dist_m;
@@ -140,7 +143,7 @@ esp_err_t settings_set_output_mask(uint8_t mask);   /* DAQ_OUT_* */
 esp_err_t system_start(void);    /* battery, LED and CPU load task */
 void system_identify(void);      /* blink the LED for DAQ_IDENTIFY_MS */
 
-/* dsp.c — frames, VAD, GCC-PHAT (reference: daq-sim/daq_sim/tdoa.py) */
+/* dsp.c — frames, VAD, GCC-PHAT (reference: daq-sim/daq_sim/tdoa.py); front end on core 1, localization on core 0 */
 #define DSP_FRAME_LEN   2048
 #define DSP_HOP         1536          /* 32 ms at 48 kHz */
 #define DSP_NUM_PAIRS   15            /* (1,2), (1,3), ..., (5,6) */
@@ -219,3 +222,5 @@ esp_err_t ble_init(void);
 void ble_publish_result(const daq_source_t *sources, int n_sources, int speaker_count);  /* tracks, strongest first */
 void ble_publish_raw(const daq_source_t *sources, int n_sources, int speaker_count);     /* per-frame sources */
 void ble_publish_map(const uint8_t *map, size_t len);  /* DAQ_BLE_MAP_AZ_BINS * DAQ_BLE_MAP_EL_BINS bytes */
+/* Oscilloscope (Scope 0008): capture_task offers every block; copied only when the BLE task asked for a snapshot */
+void ble_offer_scope(const int16_t *block, uint64_t first_frame);   /* DAQ_BLOCK_FRAMES x 6 ch, M1..M6 */

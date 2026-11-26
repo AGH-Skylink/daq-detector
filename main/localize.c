@@ -14,6 +14,11 @@
  *      the least-squares fit of algorithm A; decision e: position if the fit is ok, otherwise SRP direction only.
  *
  * Every step and constant follows the Python reference; see the docstrings there.
+ *
+ * Number types (0.9.0): the ESP32-S3 FPU is single precision only, double is emulated in software (~10-30x slower,
+ * double sin / cos ~ 10 us). The hot loops of B (coarse grid, the exact power of the refinement, called a few hundred
+ * times per source) are float; the small least-squares solvers stay double (ill-conditioned normal equations, few
+ * operations). Results differ from the float64 Python reference by hundredths of a degree.
  */
 #include <math.h>
 #include <string.h>
@@ -44,6 +49,8 @@ static const uint8_t PJ_[DSP_NUM_PAIRS] = { 1, 2, 3, 4, 5, 2, 3, 4, 5, 3, 4, 5, 
 
 static double s_mic[DAQ_NUM_CHANNELS][3];
 static double s_c;
+static float s_micf[DAQ_NUM_CHANNELS][3];   /* metres, for the float hot loops */
+static float s_samples_per_m;               /* fs / c */
 static float *s_delay_table;          /* [el][az][dist][pair], samples, PSRAM */
 static uint32_t s_table_version = UINT32_MAX;
 static float s_power[SRP_N_EL][SRP_N_AZ];
@@ -55,9 +62,11 @@ static void load_geometry(void)
     for (int k = 0; k < DAQ_NUM_CHANNELS; k++) {
         for (int a = 0; a < 3; a++) {
             s_mic[k][a] = g_settings.mic_xyz_mm[k][a] / 1000.0;
+            s_micf[k][a] = (float)s_mic[k][a];
         }
     }
     s_c = g_settings.speed_of_sound_mps;
+    s_samples_per_m = (float)(DAQ_SAMPLE_RATE_HZ / s_c);
 }
 
 static void from_spherical(double az_deg, double el_deg, double dist, double p[3])
@@ -392,17 +401,24 @@ static inline float corr_at(const dsp_result_t *r, int q, float delay)
     return c[i0] * (1.0f - frac) + c[i0 + 1] * frac;
 }
 
-/* Exact power at a point: sum over pairs of Re(sum_k W[k] e^{j 2 pi k tau / N}) / n_band */
-static double power_at(const dsp_result_t *r, double az, double el, double dist)
+/* Exact power at a point: sum over pairs of Re(sum_k W[k] e^{j 2 pi k tau / N}) / n_band (float, see the header) */
+static float power_at(const dsp_result_t *r, float az, float el, float dist)
 {
-    double p[3], dl[DSP_NUM_PAIRS];
-    from_spherical(az, el, dist, p);
-    delays(p, dl);
-    double total = 0.0;
+    const float deg = (float)M_PI / 180.0f;
+    float ce = cosf(el * deg);
+    float p[3] = { dist * ce * cosf(az * deg), dist * ce * sinf(az * deg), dist * sinf(el * deg) };
+    float d[DAQ_NUM_CHANNELS];
+    for (int k = 0; k < DAQ_NUM_CHANNELS; k++) {
+        float v0 = p[0] - s_micf[k][0], v1 = p[1] - s_micf[k][1], v2 = p[2] - s_micf[k][2];
+        d[k] = sqrtf(v0 * v0 + v1 * v1 + v2 * v2);
+    }
+    const float w = 2.0f * (float)M_PI / DSP_FRAME_LEN;
+    const float inv_nb = 1.0f / r->n_band;
+    float total = 0.0f;
     for (int q = 0; q < DSP_NUM_PAIRS; q++) {
-        double phi = 2.0 * M_PI * dl[q] / DSP_FRAME_LEN;
-        float cr = (float)cos(phi * r->k_lo), ci = (float)sin(phi * r->k_lo);   /* e^{j phi k}, k = k_lo */
-        float sr = (float)cos(phi), si = (float)sin(phi);                       /* rotation by e^{j phi} */
+        float phi = w * (d[PI_[q]] - d[PJ_[q]]) * s_samples_per_m;
+        float cr = cosf(phi * r->k_lo), ci = sinf(phi * r->k_lo);   /* e^{j phi k}, k = k_lo */
+        float sr = cosf(phi), si = sinf(phi);                       /* rotation by e^{j phi} */
         const float *wr = r->wr[q], *wi = r->wi[q];
         float sum = 0.0f;
         for (int b = 0; b < r->n_band; b++) {
@@ -411,38 +427,45 @@ static double power_at(const dsp_result_t *r, double az, double el, double dist)
             ci = cr * si + ci * sr;
             cr = t;
         }
-        total += (double)sum / r->n_band;
+        total += sum * inv_nb;
     }
     return total;
 }
 
-static void refine(const dsp_result_t *r, double *az, double *el, double *dist, double *best)
+static void refine(const dsp_result_t *r, double *az_io, double *el_io, double *dist_io, double *best_out)
 {
-    *best = -INFINITY;
+    float az = (float)*az_io, el = (float)*el_io, dist = (float)SRP_DIST_M[0];
+    float best = -INFINITY;
     for (int d = 0; d < SRP_N_DIST; d++) {   /* start distance: best on the grid (ties: larger distance) */
-        double p = power_at(r, *az, *el, SRP_DIST_M[d]);
-        if (p >= *best) {
-            *best = p;
-            *dist = SRP_DIST_M[d];
+        float p = power_at(r, az, el, (float)SRP_DIST_M[d]);
+        if (p >= best) {
+            best = p;
+            dist = (float)SRP_DIST_M[d];
         }
     }
-    double step_a = 5.0, step_e = 5.0, fac = 1.25;
-    const double lo = SRP_DIST_M[0], hi = SRP_DIST_M[SRP_N_DIST - 1];
+    float step = 5.0f, fac = 1.25f;
+    const float lo = (float)SRP_DIST_M[0], hi = (float)SRP_DIST_M[SRP_N_DIST - 1];
     for (int round = 0; round < SRP_REFINE_ROUNDS; round++) {
         bool moved = false;
-        double ca = *az, ce = *el, cd = *dist;
+        float ca = az, ce = el, cd = dist;
+        const float facs[3] = { 1.0f / fac, 1.0f, fac };
         for (int da = -1; da <= 1; da++) {
+            float a = az + da * step;
+            if (a < 0.0f) {
+                a += 360.0f;
+            } else if (a >= 360.0f) {
+                a -= 360.0f;
+            }
             for (int de = -1; de <= 1; de++) {
+                float e = fminf(fmaxf(el + de * step, -90.0f), 90.0f);
                 for (int dd = -1; dd <= 1; dd++) {
                     if (da == 0 && de == 0 && dd == 0) {
                         continue;
                     }
-                    double a = fmod(*az + da * step_a + 360.0, 360.0);
-                    double e = fmin(fmax(*el + de * step_e, -90.0), 90.0);
-                    double dm = fmin(fmax(*dist * pow(fac, dd), lo), hi);
-                    double p = power_at(r, a, e, dm);
-                    if (p > *best) {
-                        *best = p;
+                    float dm = fminf(fmaxf(dist * facs[dd + 1], lo), hi);
+                    float p = power_at(r, a, e, dm);
+                    if (p > best) {
+                        best = p;
                         ca = a; ce = e; cd = dm;
                         moved = true;
                     }
@@ -450,16 +473,19 @@ static void refine(const dsp_result_t *r, double *az, double *el, double *dist, 
             }
         }
         if (moved) {
-            *az = ca; *el = ce; *dist = cd;
+            az = ca; el = ce; dist = cd;
         } else {
-            step_a /= 2.0;
-            step_e /= 2.0;
-            fac = sqrt(fac);
-            if (step_a < SRP_REFINE_MIN_STEP) {
+            step *= 0.5f;
+            fac = sqrtf(fac);
+            if (step < (float)SRP_REFINE_MIN_STEP) {
                 break;
             }
         }
     }
+    *az_io = az;
+    *el_io = el;
+    *dist_io = dist;
+    *best_out = best;
 }
 
 /* Best correlation value within +-3 samples of the predicted delays, parabolic refinement */
@@ -505,8 +531,8 @@ void localize_b(const dsp_result_t *r, loc_result_t *out, uint8_t map[DAQ_BLE_MA
     memset(out, 0, sizeof(*out));
     out->alg = 'B';
     out->kind = '-';
-    if (s_table_version != g_daq.settings_version && !build_delay_table()) {
-        return;
+    if (!r->corr[0] || (s_table_version != g_daq.settings_version && !build_delay_table())) {
+        return;   /* no correlations (frame without a slot buffer) or no memory for the table */
     }
 
     /* 1. coarse grid, map = max over distances */

@@ -114,6 +114,7 @@ static void capture_task(void *arg)
         portEXIT_CRITICAL(&s_level_lock);
 
         dsp_push(out, g_daq.frames_captured);
+        ble_offer_scope(out, g_daq.frames_captured);
         if (g_daq.recording) {
             if (!was_recording) {
                 g_daq.rec_first_frame = g_daq.frames_captured;   /* first block of this recording */
