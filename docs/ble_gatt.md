@@ -214,9 +214,9 @@ Defaults from `config.h`; measured values are set from the console (`mic N X Y Z
 
 | Mic | Angle | x [mm] | y [mm] | z [mm] | Data line | SEL GPIO / level |
 |---|---|---|---|---|---|---|
-| M1 | 90° | 0.0 | 34.6 | 0.0 | DIN0 (GPIO5) | 17 / low |
-| M2 | 210° | −30.0 | −17.3 | 0.0 | DIN1 (GPIO6) | 18 / low |
-| M3 | 330° | 30.0 | −17.3 | 0.0 | DIN2 (GPIO7) | 8 / low |
+| M1 | 90° | 0.0 | 26.0 | 0.0 | DIN0 (GPIO5) | 17 / low |
+| M2 | 210° | −22.5 | −13.0 | 0.0 | DIN1 (GPIO6) | 18 / low |
+| M3 | 330° | 22.5 | −13.0 | 0.0 | DIN2 (GPIO7) | 8 / low |
 | M4 | 150° | −339.4 | 196.0 | 80.0 | DIN0 (GPIO5) | 9 / high |
 | M5 | 270° | 0.0 | −384.6 | 110.0 | DIN1 (GPIO6) | 14 / high |
 | M6 | 30° | 339.4 | 196.0 | 80.0 | DIN2 (GPIO7) | 21 / high |

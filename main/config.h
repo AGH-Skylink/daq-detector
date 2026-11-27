@@ -123,15 +123,18 @@
 /*
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):
  * origin = centre of the M1-M3 triangle, x = azimuth 0, y = azimuth 90, z = up.
- * Body: triangle side 60 mm (circumradius 34.64 mm) at 90/210/330 deg.
+ * Body: at 90/210/330 deg. The mic holes are 60 mm apart, but the measured M1-M3 delays fit an EFFECTIVE side of 45 mm
+ * (fit on the 3 device CSVs of 27.11.2026, source on a circle 20 cm above the plane at 1-1.5 m: body residual 12 us
+ * with 45 mm, 34 us with 60 mm; the arm positions below fit as measured). Cause not known yet (common-mode signal
+ * pulling small delays to 0, or the housing); physical values: 0 / 34.6, -30 / -17.3, 30 / -17.3.
  * Arms: 400 mm in a straight line from the centre of M1-M3, M4 / M5 / M6 80 / 110 / 80 mm above its plane (measured
  * 27.11.2026), so 391.9 / 384.6 / 391.9 mm horizontally, at 150 (M4) / 270 (M5) / 30 (M6) deg.
  * Measured values are entered from the console (`mic N x y z`) and stored in NVS.
  */
 #define DAQ_MIC_XYZ_MM { \
-    {    0.0f,   34.6f,    0.0f }, \
-    {  -30.0f,  -17.3f,    0.0f }, \
-    {   30.0f,  -17.3f,    0.0f }, \
+    {    0.0f,   26.0f,    0.0f }, \
+    {  -22.5f,  -13.0f,    0.0f }, \
+    {   22.5f,  -13.0f,    0.0f }, \
     { -339.4f,  196.0f,   80.0f }, \
     {    0.0f, -384.6f,  110.0f }, \
     {  339.4f,  196.0f,   80.0f }, \
