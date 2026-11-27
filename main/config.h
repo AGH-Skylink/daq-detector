@@ -124,15 +124,15 @@
  * Mic positions M1..M6 in mm, 0.1 mm resolution (pinout DAQ-PIN-01 is the reference):
  * origin = centre of the M1-M3 triangle, x = azimuth 0, y = azimuth 90, z = up.
  * Body: triangle side 60 mm (circumradius 34.64 mm) at 90/210/330 deg.
- * Arms: 400 mm in a straight line from the centre of M1-M3, 90 mm above its plane (measured 27.11.2026), so 389.7 mm
- * horizontally, at 150 (M4) / 270 (M5) / 30 (M6) deg.
+ * Arms: 400 mm in a straight line from the centre of M1-M3, M4 / M5 / M6 80 / 110 / 80 mm above its plane (measured
+ * 27.11.2026), so 391.9 / 384.6 / 391.9 mm horizontally, at 150 (M4) / 270 (M5) / 30 (M6) deg.
  * Measured values are entered from the console (`mic N x y z`) and stored in NVS.
  */
 #define DAQ_MIC_XYZ_MM { \
     {    0.0f,   34.6f,    0.0f }, \
     {  -30.0f,  -17.3f,    0.0f }, \
     {   30.0f,  -17.3f,    0.0f }, \
-    { -337.5f,  194.9f,   90.0f }, \
-    {    0.0f, -389.7f,   90.0f }, \
-    {  337.5f,  194.9f,   90.0f }, \
+    { -339.4f,  196.0f,   80.0f }, \
+    {    0.0f, -384.6f,  110.0f }, \
+    {  339.4f,  196.0f,   80.0f }, \
 }

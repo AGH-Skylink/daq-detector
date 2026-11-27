@@ -29,7 +29,7 @@ Development plan: [`docs/firmware_plan.md`](docs/firmware_plan.md).
 | Power | Waveshare UPS HAT (C), LiPo 1000 mAh, INA219 | 5 V → DevKitC 5V pin, INA219 on I2C (0x43) |
 | Button | momentary switch to GND | GPIO16 |
 
-Array geometry (pinout DAQ-PIN-01 is the reference): triangle M1–M3 (60 mm side) at 90°/210°/330°, arms M4/M5/M6 at 150°/270°/30°, 400 mm in a straight line from the centre of M1–M3 and 90 mm above its plane (389.7 mm horizontally; measured 27.11.2026). Default coordinates are in `config.h` (`DAQ_MIC_XYZ_MM`); measured ones are set from the console and kept in NVS.
+Array geometry (pinout DAQ-PIN-01 is the reference): triangle M1–M3 (60 mm side) at 90°/210°/330°, arms M4/M5/M6 at 150°/270°/30°, 400 mm in a straight line from the centre of M1–M3, M4 / M5 / M6 80 / 110 / 80 mm above its plane (391.9 / 384.6 / 391.9 mm horizontally; measured 27.11.2026). Default coordinates are in `config.h` (`DAQ_MIC_XYZ_MM`); measured ones are set from the console and kept in NVS.
 
 ### Wiring
 
