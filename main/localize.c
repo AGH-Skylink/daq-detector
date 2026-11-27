@@ -515,6 +515,7 @@ static void guided_tdoa(const dsp_result_t *r, double az, double el, double dist
         double y0 = c[m], ym = c[m - 1], yp = c[m + 1];
         double den = ym - 2.0 * y0 + yp;
         double delta = den != 0.0 ? 0.5 * (ym - yp) / den : 0.0;
+        delta = delta > 0.5 ? 0.5 : (delta < -0.5 ? -0.5 : delta);   /* edge / flat top, as dsp.c gcc_phat */
         tau[q] = (m - lag - 1 + delta) / DAQ_SAMPLE_RATE_HZ;
         peak[q] = (float)(y0 - 0.25 * (ym - yp) * delta);
     }

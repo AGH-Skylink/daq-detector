@@ -228,6 +228,9 @@ static void gcc_phat(int p, int i, int j, int lag, float *tau_us, float *peak)
     float y0 = s_r[m], ym = s_r[m - 1], yp = s_r[m + 1];
     float den = ym - 2.0f * y0 + yp;
     float delta = den != 0.0f ? 0.5f * (ym - yp) / den : 0.0f;
+    /* a maximum at the edge of the search range (neighbour outside it higher) or a flat top made delta explode
+     * (seen 27.11.2026: arm-pair delays of -3.5 ms with 1.8 ms possible); the true peak is within half a sample */
+    delta = delta > 0.5f ? 0.5f : (delta < -0.5f ? -0.5f : delta);
     *tau_us = ((m - lag - 1) + delta) * (1e6f / DAQ_SAMPLE_RATE_HZ);
     *peak = y0 - 0.25f * (ym - yp) * delta;
 }
