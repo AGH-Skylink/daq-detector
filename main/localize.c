@@ -6,7 +6,7 @@
  *   position fit fails, a plane-wave fit gives the direction only (distance unknown).
  *
  * Algorithm B (localize_b): SRP-PHAT on the GCC-PHAT correlations.
- *   1. coarse grid = BLE map grid (az 0..350 step 10, el -85..85 step 10) x 8 distances; power = sum of the
+ *   1. coarse grid = BLE map grid (az 0..350 step 10, el -85..85 step 10) x 7 distances; power = sum of the
  *      pair correlations at the grid delays (linear interpolation); map = max over distances,
  *   2. up to 2 local maxima (second >= 0.8 x first, >= 40 deg apart, power / 15 >= 0.15),
  *   3. pattern search on the exact correlation (fractional delays) from each maximum,
@@ -35,7 +35,7 @@
 
 #define SRP_N_AZ            DAQ_BLE_MAP_AZ_BINS     /* 36, 10 deg */
 #define SRP_N_EL            DAQ_BLE_MAP_EL_BINS     /* 18, -85..85 */
-#define SRP_N_DIST          8
+#define SRP_N_DIST          7
 #define SRP_MIN_POWER       0.15f
 #define SRP_SECOND_RATIO    0.8f
 #define SRP_MIN_SEP_DEG     40.0
@@ -43,7 +43,9 @@
 #define SRP_REFINE_ROUNDS   40
 #define SRP_GUIDE_WINDOW    3
 
-static const double SRP_DIST_M[SRP_N_DIST] = { 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0 };
+/* no 0.5 m since 27.11.2026: a signal common to all channels (delays ~0) fits a point ~0.46 m straight below the
+ * array, which B reported as a source at the bottom of the sphere; nearer than ~0.75 m B gives the direction only */
+static const double SRP_DIST_M[SRP_N_DIST] = { 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0 };
 static const uint8_t PI_[DSP_NUM_PAIRS] = { 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 4 };
 static const uint8_t PJ_[DSP_NUM_PAIRS] = { 1, 2, 3, 4, 5, 2, 3, 4, 5, 3, 4, 5, 4, 5, 5 };
 

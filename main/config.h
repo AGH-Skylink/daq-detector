@@ -117,7 +117,7 @@
 #define DAQ_CM_TAU_US           20.0f
 /* Live: sources below this elevation are dropped (raw result and tracker input). Speakers next to a tripod at head
  * height are not that far down; what is (on the prototype: ~0.5 m straight below) is interference. -90 = off. */
-#define DAQ_MIN_ELEVATION_DEG   (-85.0f)
+#define DAQ_MIN_ELEVATION_DEG   (-60.0f)
 #define DAQ_CM_MIN_PAIRS        9
 
 /*

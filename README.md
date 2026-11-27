@@ -271,7 +271,7 @@ DSP front end, task `dsp` (core 1, priority 8, below capture), and localization,
 - VAD: band energy averaged over the mics; voice = 9 dB above the noise floor. Live (0.9.0, `DAQ_VAD_STEADY_FRAMES` 940): floor = quietest
   frame of the last ~30 s, so a steady source (tone, music, the Pico simulator) stays voice and B / C keep getting frames. Replay and
   `DAQ_VAD_STEADY_FRAMES` 0: the daq-sim rule (floor follows the minimum and rises at most 0.05 dB per frame, a steady sound stops being
-  voice after ~6 s). Live, results of A / B / C below `DAQ_MIN_ELEVATION_DEG` (−85°) are dropped (counter `below` in the status line).
+  voice after ~6 s). Live, results of A / B / C below `DAQ_MIN_ELEVATION_DEG` (−60°) are dropped (counter `below` in the status line).
   Live, the floor is also capped at `DAQ_VAD_ABS_FLOOR_DB` (−17 dB, quiet room on the prototype), so a source that
   plays from the start still counts as voice; live margin `DAQ_VAD_LIVE_MARGIN_DB` 6 dB (replay: 9 dB),
 - common-mode rejection (live): a frame where all 9 body–arm pairs have |τ| < 20 µs is not voice (`DAQ_CM_*`, counter `cm` in
@@ -319,7 +319,7 @@ Ports of `daq-sim/daq_sim/ls.py` and `srp.py` (same steps and constants; least s
 Confidence = mean GCC-PHAT peak of the used pairs × (1 − RMS / 25 µs).
 
 **Algorithm B (SRP-PHAT)** — `localize_b()`:
-1. coarse grid = the BLE map grid (azimuth 0–350° step 10°, elevation −85…85° step 10°) × 8 distances (0.5–6 m); the delay table
+1. coarse grid = the BLE map grid (azimuth 0–350° step 10°, elevation −85…85° step 10°) × 7 distances (0.75–6 m; 0.5 m removed 27.11.2026, it matched the common-mode artefact ~0.46 m below the array); the delay table
    (5184 points × 15 pairs, PSRAM) is rebuilt when the geometry or speed of sound changes; power = sum of the pair correlations at the grid
    delays (linear interpolation); map = maximum over distances, scaled to 0–255,
 2. up to 2 local maxima of the map: the first if power / 15 ≥ 0.15, a second one if ≥ 0.8 × the first and ≥ 40° away,
