@@ -29,7 +29,7 @@ Development plan: [`docs/firmware_plan.md`](docs/firmware_plan.md).
 | Power | Waveshare UPS HAT (C), LiPo 1000 mAh, INA219 | 5 V → DevKitC 5V pin, INA219 on I2C (0x43) |
 | Button | momentary switch to GND | GPIO16 |
 
-Array geometry (pinout DAQ-PIN-01 is the reference): triangle M1–M3 (60 mm side) at 90°/210°/330°, arms M4/M5/M6 at 150°/270°/30°, radius 350 mm, 161 mm below the M1–M3 plane. Default coordinates are in `config.h` (`DAQ_MIC_XYZ_MM`); measured ones are set from the console and kept in NVS.
+Array geometry (pinout DAQ-PIN-01 is the reference): triangle M1–M3 (60 mm side) at 90°/210°/330°, arms M4/M5/M6 at 150°/270°/30°, 400 mm in a straight line from the centre of M1–M3 and 90 mm above its plane (389.7 mm horizontally; measured 27.11.2026). Default coordinates are in `config.h` (`DAQ_MIC_XYZ_MM`); measured ones are set from the console and kept in NVS.
 
 ### Wiring
 
@@ -335,7 +335,7 @@ Confidence = mean GCC-PHAT peak of the used pairs × (1 − RMS / 25 µs).
    (5184 points × 15 pairs, PSRAM) is rebuilt when the geometry or speed of sound changes; power = sum of the pair correlations at the grid
    delays (linear interpolation); map = maximum over distances, scaled to 0–255,
 2. up to 2 local maxima of the map: the first if power / 15 ≥ 0.15, a second one if ≥ 0.8 × the first and ≥ 40° away,
-3. pattern search around each maximum on the exact correlation at fractional delays (steps 5° / 5° / ×1.25, halved down to 1°),
+3. pattern search around each maximum on the exact correlation at fractional delays (6 neighbours, steps 5° / 5° / ×1.25, halved down to 1°),
 4. SRP-guided time differences (best correlation value within ±3 samples of the delays predicted by the refined point) and the
    least-squares fit of algorithm A → kind `P` if the fit is ok, otherwise the SRP direction only (kind `D`).
 

@@ -27,7 +27,8 @@
 #include "daq.h"
 
 #define LS_REJECT_US        25.0
-#define LS_MAX_REJECT       2
+#define LS_MAX_REJECT       5       /* 2 until 27.11.2026: inconsistent arm pairs (music, reverb) left A without a result
+                                      * in 3 of 4 frames; the residual limit stays 25 us */
 #define LS_GN_ITER          10
 #define LS_STEP_STOP_M      1e-5
 #define DIR_SLOWNESS_TOL    0.3
@@ -450,28 +451,24 @@ static void refine(const dsp_result_t *r, double *az_io, double *el_io, double *
     for (int round = 0; round < SRP_REFINE_ROUNDS; round++) {
         bool moved = false;
         float ca = az, ce = el, cd = dist;
+        /* 6 neighbours (one coordinate at a time) instead of the 26 of the full cube since 27.11.2026: ~4x fewer
+         * power evaluations, so B localizes more frames (srp.py does the same) */
+        static const int8_t NB[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
         const float facs[3] = { 1.0f / fac, 1.0f, fac };
-        for (int da = -1; da <= 1; da++) {
-            float a = az + da * step;
+        for (int k = 0; k < 6; k++) {
+            float a = az + NB[k][0] * step;
             if (a < 0.0f) {
                 a += 360.0f;
             } else if (a >= 360.0f) {
                 a -= 360.0f;
             }
-            for (int de = -1; de <= 1; de++) {
-                float e = fminf(fmaxf(el + de * step, -90.0f), 90.0f);
-                for (int dd = -1; dd <= 1; dd++) {
-                    if (da == 0 && de == 0 && dd == 0) {
-                        continue;
-                    }
-                    float dm = fminf(fmaxf(dist * facs[dd + 1], lo), hi);
-                    float p = power_at(r, a, e, dm);
-                    if (p > best) {
-                        best = p;
-                        ca = a; ce = e; cd = dm;
-                        moved = true;
-                    }
-                }
+            float e = fminf(fmaxf(el + NB[k][1] * step, -90.0f), 90.0f);
+            float dm = fminf(fmaxf(dist * facs[NB[k][2] + 1], lo), hi);
+            float p = power_at(r, a, e, dm);
+            if (p > best) {
+                best = p;
+                ca = a; ce = e; cd = dm;
+                moved = true;
             }
         }
         if (moved) {

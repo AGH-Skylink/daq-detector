@@ -217,9 +217,9 @@ Defaults from `config.h`; measured values are set from the console (`mic N X Y Z
 | M1 | 90° | 0.0 | 34.6 | 0.0 | DIN0 (GPIO5) | 17 / low |
 | M2 | 210° | −30.0 | −17.3 | 0.0 | DIN1 (GPIO6) | 18 / low |
 | M3 | 330° | 30.0 | −17.3 | 0.0 | DIN2 (GPIO7) | 8 / low |
-| M4 | 150° | −303.1 | 175.0 | −161.0 | DIN0 (GPIO5) | 9 / high |
-| M5 | 270° | 0.0 | −350.0 | −161.0 | DIN1 (GPIO6) | 14 / high |
-| M6 | 30° | 303.1 | 175.0 | −161.0 | DIN2 (GPIO7) | 21 / high |
+| M4 | 150° | −337.5 | 194.9 | 90.0 | DIN0 (GPIO5) | 9 / high |
+| M5 | 270° | 0.0 | −389.7 | 90.0 | DIN1 (GPIO6) | 14 / high |
+| M6 | 30° | 337.5 | 194.9 | 90.0 | DIN2 (GPIO7) | 21 / high |
 
 Each data line carries one body mic (short wire, left slot) and one arm mic (long wire, right slot).
 
