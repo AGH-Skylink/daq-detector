@@ -285,8 +285,16 @@ int dsp_csv_header(char *buf, size_t size, const char *wav_name, uint64_t first_
 {
     static const char alg_name[] = { '-', 'A', 'B', 'C' };
     static const char *const trk_name[] = { "-", "AZ", "AZEL", "ELLIPSE", "KALMAN", "-", "-", "-" };
-    int n = snprintf(buf, size, "# daq-detector %d.%d.%d wav=%s first_frame=%llu fs=%d c=%.1f alg=%c trk=%s mics=",
-                     DAQ_FW_VERSION_MAJOR, DAQ_FW_VERSION_MINOR, DAQ_FW_VERSION_PATCH, wav_name,
+    /* build time of this firmware (no spaces: the header is split on them), to tell builds apart in the logs */
+    char build[32];
+    snprintf(build, sizeof(build), "%s_%s", __DATE__, __TIME__);
+    for (char *c = build; *c; c++) {
+        if (*c == ' ') {
+            *c = '_';
+        }
+    }
+    int n = snprintf(buf, size, "# daq-detector %d.%d.%d build=%s wav=%s first_frame=%llu fs=%d c=%.1f alg=%c trk=%s mics=",
+                     DAQ_FW_VERSION_MAJOR, DAQ_FW_VERSION_MINOR, DAQ_FW_VERSION_PATCH, build, wav_name,
                      (unsigned long long)first_frame, DAQ_SAMPLE_RATE_HZ, g_settings.speed_of_sound_mps,
                      alg_name[g_settings.algorithm & 3], trk_name[g_settings.tracker_mode & 7]);
     for (int m = 0; m < NCH && n < (int)size; m++) {
