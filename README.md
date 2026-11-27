@@ -399,13 +399,15 @@ Modes (console `trk N`, BLE `0A nn`, stored in NVS; a change restarts the tracke
 (simulation, algorithm B, RT60 0.5 s; to be repeated on real recordings with `play N` + `localize_wav.py --track …`.)
 
 ### `main/kalman.c` (tracker mode 4, "K")
-Port of K from `tools/pc_localize.py`: one azimuth Kalman filter (constant velocity, acceleration noise 6400 (°/s)²) fed every
-voice frame with the direction of the body group G (plane wave from the M1–M3 pairs, closure ≤ 25 µs), of the arm group R
-(M4–M6, ≤ 80 µs) and the first source of the selected algorithm (A, B or C), each with its own accuracy (G 14.3°, R 7.7°,
-A 6.0°, B 6.9°) and a 3.5 σ / ≥ 20° outlier gate; 5 frames in a row that agree outside the gate make it jump; speed ≤ 90°/s,
-damped while coasting. Result: one track while the last accepted measurement is ≤ 0.8 s old (id changes after ≥ 3 s of
-silence). On the prototype (pc_localize, 112 s walking round the array) it had a median error of 2.9° against 10.5° for
-mode 1. The groups use the geometry in NVS as it is: calibrate the mics first (`tools/ring_calib.py`, or measure).
+Port of K from `tools/pc_localize.py`: one azimuth Kalman filter (constant velocity, acceleration noise 800 (°/s)²) fed every
+voice frame with the direction of the body group G (plane wave from the M1–M3 pairs, closure ≤ 40 µs), of the arm group R
+(M4–M6, ≤ 80 µs) — each only with cos_el ≥ 0.5 (smaller = delays ~0, random direction) — and the first source of the
+selected algorithm (A, B or C), each with its own accuracy (G 10°, R 7.7°, A 10°, B 15°, C 10°) and a 3.5 σ / ≥ 30° outlier
+gate; 12 frames in a row that agree outside the gate make it jump; speed ≤ 60°/s. Result: one track while the last accepted
+measurement is ≤ 0.8 s old (id changes after ≥ 3 s of silence). Parameters tuned 27.11.2026 on the three device CSVs (music,
+source going round at 1–1.5 m, C / A / B) against a monotone fit of all measurements: backward motion 205 / 105 / 104° →
+37 / 15 / 27°, frame-to-frame jumps > 15° 4 → 0, median error ~2°, coverage 97–99 %. The groups use the geometry in NVS
+as it is: calibrate the mics first.
 Host check: synthetic source going round at 30°/s with noise, pauses and outlier frames: mean error 2.4°, max 8°.
 Host check: C replay identical to Python in all three modes (same counts and ids in every frame).
 

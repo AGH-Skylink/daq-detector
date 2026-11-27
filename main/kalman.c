@@ -19,26 +19,33 @@
 #include "daq.h"
 
 #define HOP_S              ((double)DSP_HOP / DAQ_SAMPLE_RATE_HZ)
-#define K_Q                6400.0     /* acceleration noise (deg/s^2)^2: a person walking round the array */
+/* Tuned 27.11.2026 on the 3 device CSVs (det_20261127_113641 / 113750 / 113819: music, source going round the array
+ * at 1-1.5 m, algorithms C / A / B) against a monotone fit of all measurements (tools: see the commit message):
+ * backward motion 205 / 105 / 104 deg -> 37 / 15 / 27 deg, jumps > 15 deg per frame 1 / 3 / 0 -> 0, median error
+ * 2.0-2.3 deg -> 2.0-2.1 deg, coverage 97-99 %. Before: Q 6400, gate min 20, reacquire 5, max speed 90, coast damp
+ * 0.7, noise G 14.3 / A 6.0 / B 6.9 / C 14.3, G closure 25 us, cos_el >= 0.2. */
+#define K_Q                800.0      /* acceleration noise (deg/s^2)^2: smoother, still follows a person walking round */
 #define K_GATE_SIGMA       3.5
-#define K_GATE_MIN_DEG     20.0
-#define K_REACQUIRE        5          /* frames in a row outside the gate that agree -> jump to them */
+#define K_GATE_MIN_DEG     30.0
+#define K_REACQUIRE        12         /* frames in a row outside the gate that agree -> jump to them (~0.4 s) */
 #define K_PENDING_MAX      32
 #define K_HOLD_S           0.8        /* reported this long after the last accepted measurement */
 #define K_RESET_S          3.0        /* after this long without measurements the next one restarts the filter */
-#define K_MAX_SPEED_DPS    90.0
-#define K_COAST_DAMP       0.7        /* speed factor per frame without an accepted measurement */
+#define K_MAX_SPEED_DPS    60.0       /* 30 fitted the logs best (slow walk); 60 keeps faster movement, costs little */
+#define K_COAST_DAMP       1.0        /* speed factor per frame without an accepted measurement (held speed is still
+                                       * zeroed after K_HOLD_S) */
 #define K_START_SPEED_SD   60.0
 
 /* robust error of each method on the tuning session [deg] */
-#define K_NOISE_A          6.0
-#define K_NOISE_B          6.9
-#define K_NOISE_G          14.3
+#define K_NOISE_A          10.0
+#define K_NOISE_B          15.0
+#define K_NOISE_G          10.0
 #define K_NOISE_R          7.7
-#define K_NOISE_C          14.3       /* not measured; C uses the body triangle like G */
+#define K_NOISE_C          10.0
 
 /* group checks (pc_localize CLOSURE_MAX_US): |tau_ab - tau_ac + tau_bc| */
-#define G_CLOSURE_MAX_US   25.0
+#define G_CLOSURE_MAX_US   40.0
+#define GROUP_COS_EL_MIN   0.5        /* smaller: delays ~0, the group direction is random (flips by 180 deg) */
 #define R_CLOSURE_MAX_US   80.0
 
 typedef struct {
@@ -124,7 +131,7 @@ static void group_fit(const dsp_result_t *r, int a, group_dir_t *g_out)
     g_out->el = (float)(acos(cos_el < 1.0 ? cos_el : 1.0) * 180.0 / M_PI);
     g_out->cos_el = (float)cos_el;
     g_out->closure_us = (float)closure_us;
-    g_out->ok = fabs(closure_us) <= (arms ? R_CLOSURE_MAX_US : G_CLOSURE_MAX_US) && cos_el >= 0.2 && cos_el <= 1.3;
+    g_out->ok = fabs(closure_us) <= (arms ? R_CLOSURE_MAX_US : G_CLOSURE_MAX_US) && cos_el >= GROUP_COS_EL_MIN && cos_el <= 1.3;
 }
 
 void group_directions(const dsp_result_t *r, group_dir_t *body, group_dir_t *arms)

@@ -39,16 +39,16 @@ ALG_NAMES = {"A": "GCC-PHAT + LS", "B": "SRP-PHAT", "C": "MUSIC M1-M3",
 # a moving source (pc_20261120_140412): against the consensus of the methods it covered 99.8 % of the frames with a
 # median error of 2.9 deg and 1.7 % of errors > 30 deg, where the old tracker had 10.5 deg / 12 % and raw B jumped
 # ~25 deg per frame. Directions of the groups are used as they are (no rotation between the groups).
-K_NOISE_DEG = {"B": 6.9, "R": 7.7, "G": 14.3, "A": 6.0}   # robust error of each method on that session
-K_Q = 6400.0                 # acceleration noise, (deg/s^2)^2: allows a person walking around the array
-K_GATE_SIGMA, K_GATE_MIN_DEG = 3.5, 20.0
-K_REACQUIRE = 5              # frames in a row outside the gate that agree with each other -> jump to them
+K_NOISE_DEG = {"B": 15.0, "R": 7.7, "G": 10.0, "A": 10.0, "C": 10.0}   # as main/kalman.c, tuned 27.11.2026   # robust error of each method on that session
+K_Q = 800.0                 # acceleration noise, (deg/s^2)^2: allows a person walking around the array
+K_GATE_SIGMA, K_GATE_MIN_DEG = 3.5, 30.0
+K_REACQUIRE = 12              # frames in a row outside the gate that agree with each other -> jump to them
 K_HOLD_S = 0.8               # the estimate counts as current this long without accepted measurements; after that it
                              # is still shown, greyed, as "held" (last known direction, no sound to localize)
 K_RESET_S = 3.0              # after this long without measurements the next measurement starts the filter afresh
                              # (no gate: the source may have moved anywhere during the silence)
-K_MAX_SPEED_DPS = 90.0       # azimuth speed limit (a person walking around at ~1 m)
-K_COAST_DAMP = 0.7           # per frame without an accepted measurement the speed is multiplied by this, so the
+K_MAX_SPEED_DPS = 60.0       # azimuth speed limit (a person walking around at ~1 m)
+K_COAST_DAMP = 1.0           # per frame without an accepted measurement the speed is multiplied by this, so the
                              # estimate does not keep sweeping round while it is held
 
 
