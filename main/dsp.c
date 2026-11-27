@@ -701,6 +701,7 @@ static void loc_task(void *arg)
     static char line[CSV_LINE_MAX];
     static char header[CSV_HEADER_MAX];
     bool usb_header_sent = false;
+    uint32_t header_version = 0;           /* settings the last USB header was built from */
     loc_msg_t m;
     loc_result_t loc, aloc;
     track_out_t trk[DAQ_TRACK_MAX];
@@ -749,8 +750,8 @@ static void loc_task(void *arg)
         int n_trk = track(&m.r, lp, trk);
         ex.kalman = s_track_mode == DAQ_TRACK_KALMAN;
         publish(&m.r, lp, map_fresh, trk, n_trk);
-        if (!to_usb) {
-            usb_header_sent = false;
+        if (!to_usb || g_daq.settings_version != header_version) {
+            usb_header_sent = false;           /* new stream, or algorithm / tracker / geometry / c changed: new header */
         }
         if (to_sd || to_usb) {
             int len = csv_line(line, sizeof(line), &m.r, lp, trk, n_trk, &ex);
@@ -761,6 +762,7 @@ static void loc_task(void *arg)
                 /* detection log on the USB stream (DAQT packets): CSV header once per stream start, then every
                  * frame; `frame` = capture sample index, the same clock as first_frame of the audio packets */
                 if (!usb_header_sent) {
+                    header_version = g_daq.settings_version;
                     usb_header_sent = stream_push_text(header, dsp_csv_header(header, sizeof(header), "usb", 0));
                 }
                 if (!usb_header_sent || !stream_push_text(line, len)) {

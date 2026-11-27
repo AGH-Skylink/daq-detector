@@ -253,8 +253,10 @@ class UsbStream:
 
     def _open_csv(self):
         os.makedirs("recordings", exist_ok=True)
-        self.csv_name = os.path.join(
-            "recordings", datetime.datetime.now().strftime("det_%Y%m%d_%H%M%S.csv"))
+        base = os.path.join("recordings", datetime.datetime.now().strftime("det_%Y%m%d_%H%M%S"))
+        self.csv_name, k = base + ".csv", 2
+        while os.path.exists(self.csv_name):
+            self.csv_name, k = f"{base}_{k}.csv", k + 1
         self.csv = open(self.csv_name, "w", encoding="utf-8", newline="")
         lines = self.det_header.rstrip("\n").split("\n")
         lines[-1] += ",pc_time_s"          # column line: + PC receive time (to align with other logs)
@@ -379,12 +381,17 @@ class UsbStream:
 
     def _text(self, text):
         if text.startswith("#"):
+            changed = self.det_header is not None and text != self.det_header
             self.det_header = text
             self.det_columns = text.rstrip("\n").split("\n")[-1].split(",")
             self.det_last_frame = None
             if self.loc:
                 self.loc.set_geometry_from_header(text)
             if self.csv_pending and not self.csv:
+                self._open_csv()
+            elif self.csv and changed:
+                # settings changed on the device (algorithm, tracker, geometry, c): the next lines belong to a new file
+                self.csv.close()
                 self._open_csv()
             return
         if self.det_columns is None:
