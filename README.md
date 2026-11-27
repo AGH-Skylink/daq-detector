@@ -408,6 +408,11 @@ measurement is ≤ 0.8 s old (id changes after ≥ 3 s of silence). Parameters t
 source going round at 1–1.5 m, C / A / B) against a monotone fit of all measurements: backward motion 205 / 105 / 104° →
 37 / 15 / 27°, frame-to-frame jumps > 15° 4 → 0, median error ~2°, coverage 97–99 %. The groups use the geometry in NVS
 as it is: calibrate the mics first.
+Elevation (27.11.2026): a second constant-velocity filter (1600 (°/s)²) on the elevation of the A / B source (noise 18°,
+3.5 σ / ≥ 10° gate; G, R and C give the azimuth only); near the zenith the azimuth noise and its minimum gate grow as
+1 / cos(elevation), at most × 1 / 0.35. On the two half-circle-over-the-array logs (det_20261127_130303 / 130422) the
+jumps > 15° per frame went from 164 / 52 to 2 / 4 and the extra tracks of the AZEL tracker (up to 90 % of the frames)
+are gone (one track); the azimuth-only logs above are unchanged.
 Host check: synthetic source going round at 30°/s with noise, pauses and outlier frames: mean error 2.4°, max 8°.
 Host check: C replay identical to Python in all three modes (same counts and ids in every frame).
 
@@ -425,7 +430,7 @@ Console line commands (typed with echo, end with Enter), saved to NVS immediatel
 | `mic N X Y Z` | set position of mic N (1..6) in mm, e.g. `mic 4 -301.5 176.2 -160.0` (geometry calibration) |
 | `c` / `c 341.5` | show / set speed of sound (300..380 m/s) |
 | `alg` / `alg 2` | show / set algorithm (0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC on M1–M3) |
-| `trk` / `trk 2` | show / set tracker mode (1 azimuth, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K) |
+| `trk` / `trk 2` | show / set tracker mode (1 azimuth, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K, azimuth and elevation) |
 | `out` / `out 1` | show / set BLE outputs: 1 tracked Result, 2 Raw result, 3 both, 0 none |
 | `defaults` | restore all settings from `config.h` |
 | `play N` | replay `RECnnnnn.WAV` through the DSP → `PLYnnnnn.CSV` (not while recording); progress in the status line |

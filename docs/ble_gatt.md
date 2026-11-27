@@ -170,7 +170,7 @@ With MTU 247 the map is 3 notifications (236 B payload each).
 | 68 | u16 | `speed_of_sound_dmps` | 0.1 m/s, default 3430 |
 | 70 | u8 | `algorithm` | 0 off, 1 GCC-PHAT + LS, 2 SRP-PHAT, 3 MUSIC |
 | 71 | u8 | `output_mask` | bit0 Result (tracked), bit1 Raw result; default 3 |
-| 72 | u8 | `tracker_mode` | 1 azimuth only, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K (default from 0.9.0, one speaker) |
+| 72 | u8 | `tracker_mode` | 1 azimuth only, 2 azimuth × elevation, 3 elliptical gate, 4 Kalman K (default from 0.9.0, azimuth and elevation, one speaker) |
 
 The app shows features that are not implemented as placeholders.
 

@@ -118,6 +118,8 @@
 /* Live: sources below this elevation are dropped (raw result and tracker input). Speakers next to a tripod at head
  * height are not that far down; what is (on the prototype: ~0.5 m straight below) is interference. -90 = off. */
 #define DAQ_MIN_ELEVATION_DEG   (-60.0f)
+#define DAQ_B_EVERY_N_VOICE      2       /* SRP-PHAT (B) on every 2nd voice frame: ~56 ms on the ESP32-S3, a frame is
+                                          * 32 ms (27.11.2026) */
 #define DAQ_CM_MIN_PAIRS        9
 
 /*

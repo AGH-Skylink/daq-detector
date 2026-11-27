@@ -466,6 +466,10 @@ static const loc_result_t *locate(const dsp_result_t *r, uint8_t alg, loc_result
     if (!r->voice || (alg != DAQ_ALG_A_GCC_LS && alg != DAQ_ALG_B_SRP)) {
         return NULL;
     }
+    static uint32_t s_b_voice;
+    if (alg == DAQ_ALG_B_SRP && (s_b_voice++ % DAQ_B_EVERY_N_VOICE) != 0) {
+        return NULL;   /* B on every n-th voice frame only (too slow for every one); the tracker still gets G and R */
+    }
     int64_t t0 = esp_timer_get_time();
     if (alg == DAQ_ALG_A_GCC_LS) {
         localize_a(r, loc);

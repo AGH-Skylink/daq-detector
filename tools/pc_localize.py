@@ -50,67 +50,93 @@ K_RESET_S = 3.0              # after this long without measurements the next mea
 K_MAX_SPEED_DPS = 60.0       # azimuth speed limit (a person walking around at ~1 m)
 K_COAST_DAMP = 1.0           # per frame without an accepted measurement the speed is multiplied by this, so the
                              # estimate does not keep sweeping round while it is held
+# elevation filter (27.11.2026, as main/kalman.c): the elevation of A / B through its own constant-velocity filter
+# with a gate; near the zenith the azimuth noise and the minimum gate grow as 1 / cos(elevation)
+K_Q_EL = 1600.0
+K_NOISE_EL = 18.0
+K_EL_GATE_MIN_DEG = 10.0
+K_EL_START_SD, K_EL_SPEED_SD = 90.0, 30.0
+K_COS_EL_MIN = 0.35
 
 
 class AzKalman:
+    """Azimuth and elevation, one constant-velocity filter each (main/kalman.c)."""
+
     def __init__(self, dt):
         self.dt = dt
         self.F = np.array([[1.0, dt], [0.0, 1.0]])
-        self.Q = K_Q * np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
+        q = np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
+        self.Q, self.Qe = K_Q * q, K_Q_EL * q
         self.x = None
         self.P = None
+        self.e = None
+        self.Pe = None
         self.since = 1e9          # frames since the last accepted measurement
         self.pending = []
 
     def step(self, meas):
-        """meas: list of (az_deg, el_deg, sigma_deg). Returns (az, el, age_s) - age = time since the last accepted
-        measurement - or None before the first measurement."""
+        """meas: list of (az_deg, el_deg or None, sigma_deg); el None = azimuth only (G, R, C). Returns
+        (az, el, age_s) - age = time since the last accepted measurement - or None before the first measurement."""
         if meas and self.x is not None and self.since * self.dt > K_RESET_S:
             self.x = None                                   # long silence: start afresh on this measurement
         if self.x is not None:
             self.x = self.F @ self.x
             self.P = self.F @ self.P @ self.F.T + self.Q
+            self.e = self.F @ self.e
+            self.Pe = self.F @ self.Pe @ self.F.T + self.Qe
         self.since += 1
         if meas:
             if self.x is None:
                 self._start(meas)
             else:
                 used = 0
+                ce = max(np.cos(np.radians(self.e[0])), K_COS_EL_MIN)
                 for az, el, sig in sorted(meas, key=lambda m: m[2]):
                     y = wrap180(az - self.x[0])
-                    s = self.P[0, 0] + sig ** 2
-                    if abs(y) <= max(K_GATE_MIN_DEG, K_GATE_SIGMA * np.sqrt(s)):
+                    s = self.P[0, 0] + (sig / ce) ** 2
+                    if abs(y) <= max(K_GATE_MIN_DEG / ce, K_GATE_SIGMA * np.sqrt(s)):
                         k = self.P[:, 0] / s
                         self.x = self.x + k * y
                         self.P = self.P - np.outer(k, self.P[0, :])
-                        if not used:
-                            self.el = el
                         used += 1
+                    if el is not None:
+                        y = el - self.e[0]
+                        s = self.Pe[0, 0] + K_NOISE_EL ** 2
+                        if abs(y) <= max(K_EL_GATE_MIN_DEG, K_GATE_SIGMA * np.sqrt(s)):
+                            k = self.Pe[:, 0] / s
+                            self.e = self.e + k * y
+                            self.Pe = self.Pe - np.outer(k, self.Pe[0, :])
+                            used += 1
                 if used:
                     self.since = 0
                     self.pending = []
                 else:
                     self.x[1] *= K_COAST_DAMP
-                    self.pending.append(circ_mean([m[0] for m in meas])[0])
+                    self.pending = (self.pending + [circ_mean([m[0] for m in meas])[0]])[-32:]
                     if (len(self.pending) >= K_REACQUIRE and
-                            max(abs(wrap180(p - circ_mean(self.pending)[0])) for p in self.pending) < K_GATE_MIN_DEG):
+                            max(abs(wrap180(p - circ_mean(self.pending)[0])) for p in self.pending) < K_GATE_MIN_DEG / ce):
                         self._start(meas, circ_mean(self.pending)[0])
             self.x[0] %= 360.0
+            self.e[0] = float(np.clip(self.e[0], -90.0, 90.0))
         elif self.x is not None:
             self.x[1] *= K_COAST_DAMP
         if self.x is not None:
             self.x[1] = float(np.clip(self.x[1], -K_MAX_SPEED_DPS, K_MAX_SPEED_DPS))
+            self.e[1] = float(np.clip(self.e[1], -K_MAX_SPEED_DPS, K_MAX_SPEED_DPS))
         if self.x is None:
             return None
         if self.since * self.dt > K_HOLD_S:
             self.x[1] = 0.0                                 # held: the direction stays where it was
-        return float(self.x[0]), float(self.el), self.since * self.dt
+            self.e[1] = 0.0
+        return float(self.x[0]), float(self.e[0]), self.since * self.dt
 
     def _start(self, meas, az=None):
         best = min(meas, key=lambda m: m[2])
         self.x = np.array([best[0] if az is None else az, 0.0])
         self.P = np.diag([best[2] ** 2, 60.0 ** 2])
-        self.el = best[1]
+        els = [m[1] for m in meas if m[1] is not None]
+        self.e = np.array([els[0] if els else 0.0, 0.0])
+        self.Pe = np.diag([(K_NOISE_EL if els else K_EL_START_SD) ** 2, K_EL_SPEED_SD ** 2])
         self.since = 0
         self.pending = []
 
@@ -471,7 +497,7 @@ class PcLocalizer:
                 if r.voice and self._grp:
                     for key, d in zip("GR", self._grp):
                         if d["ok"]:
-                            meas.append((d["az"], d["el"], K_NOISE_DEG[key]))
+                            meas.append((d["az"], None, K_NOISE_DEG[key]))   # azimuth only
                 if r.voice and "A" in self.algs and self.state["A"].last_frame == frame and self.state["A"].sources:
                     src = self.state["A"].sources[0]
                     meas.append((src[0], src[1], K_NOISE_DEG["A"]))

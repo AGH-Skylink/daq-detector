@@ -40,7 +40,7 @@
 #define SRP_COARSE_DIST_M   2.0     /* coarse grid at one distance (7 until 27.11.2026): 7x fewer delays to look up;
                                      * the refinement still searches the distance */
 #define SRP_MIN_POWER       0.15f
-#define SRP_SECOND_RATIO    0.8f
+#define SRP_SECOND_RATIO    0.9f    /* 0.8 until 27.11.2026: the second peak was mostly a reflection (35 % of the B results) */
 #define SRP_MIN_SEP_DEG     40.0
 #define SRP_REFINE_MIN_STEP 1.0
 #define SRP_REFINE_ROUNDS   40

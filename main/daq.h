@@ -74,7 +74,7 @@ typedef enum {
     DAQ_TRACK_AZ = 1,       /* azimuth only (default) */
     DAQ_TRACK_AZEL = 2,     /* azimuth x elevation */
     DAQ_TRACK_ELLIPSE = 3,  /* azimuth x elevation, elliptical gate */
-    DAQ_TRACK_KALMAN = 4,   /* K: azimuth Kalman filter over G, R and the selected algorithm, one speaker (kalman.c) */
+    DAQ_TRACK_KALMAN = 4,   /* K: azimuth + elevation Kalman filters over G, R and the selected algorithm, one speaker (kalman.c) */
 } daq_track_mode_t;
 
 /* BLE localization outputs (bit mask; BLE control 0x09, console `out N`) */
