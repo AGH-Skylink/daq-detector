@@ -166,12 +166,12 @@ All tunable settings in one place.
 | `DAQ_BLE_TEST_PATTERN` | 0 | 1 = send one synthetic moving source and its map, to test the app and the link |
 | `DAQ_SPEED_OF_SOUND_MPS` | 343.0 | default speed of sound (runtime value in NVS, changed from the app) |
 | `DAQ_ALGORITHM_DEFAULT` | 1 (GCC-PHAT + LS) | default algorithm (runtime value in NVS) |
-| `DAQ_TRACKER_MODE_DEFAULT` | 1 (azimuth only) | default tracker association mode (runtime value in NVS) |
+| `DAQ_TRACKER_MODE_DEFAULT` | 4 (Kalman) | default tracker association mode (runtime value in NVS) |
 | `DAQ_OUTPUT_MASK_DEFAULT` | 3 (tracked + raw) | default BLE outputs (runtime value in NVS) |
 | `DAQ_TRACK_MAX` | 4 | tracks kept by the tracker |
 | `DAQ_MIC_XYZ_MM` | pinout DAQ-PIN-01 | default mic coordinates in mm, 0.1 mm resolution (runtime values in NVS) |
 
-Values marked "runtime value in NVS" are only defaults: after the first change from the app or the console the stored value wins. `defaults` in the console restores them.
+Values marked "runtime value in NVS" are only defaults: after a change from the app or the console the stored value wins, until a firmware with different defaults is flashed (the stored settings carry a CRC of the defaults they were saved with; another CRC -> the new `config.h` values are used). `defaults` in the console restores them.
 
 ### `main/daq.h`
 Shared definitions used by all modules:

@@ -37,6 +37,8 @@
 #define SRP_N_AZ            DAQ_BLE_MAP_AZ_BINS     /* 36, 10 deg */
 #define SRP_N_EL            DAQ_BLE_MAP_EL_BINS     /* 18, -85..85 */
 #define SRP_N_DIST          7
+#define SRP_COARSE_DIST_M   2.0     /* coarse grid at one distance (7 until 27.11.2026): 7x fewer delays to look up;
+                                     * the refinement still searches the distance */
 #define SRP_MIN_POWER       0.15f
 #define SRP_SECOND_RATIO    0.8f
 #define SRP_MIN_SEP_DEG     40.0
@@ -363,7 +365,7 @@ static double grid_el(int j)
 static bool build_delay_table(void)
 {
     if (!s_delay_table) {
-        s_delay_table = heap_caps_malloc(sizeof(float) * SRP_N_EL * SRP_N_AZ * SRP_N_DIST * DSP_NUM_PAIRS, MALLOC_CAP_SPIRAM);
+        s_delay_table = heap_caps_malloc(sizeof(float) * SRP_N_EL * SRP_N_AZ * DSP_NUM_PAIRS, MALLOC_CAP_SPIRAM);
         if (!s_delay_table) {
             return false;
         }
@@ -371,13 +373,11 @@ static bool build_delay_table(void)
     float *t = s_delay_table;
     for (int j = 0; j < SRP_N_EL; j++) {
         for (int k = 0; k < SRP_N_AZ; k++) {
-            for (int d = 0; d < SRP_N_DIST; d++) {
-                double p[3], dl[DSP_NUM_PAIRS];
-                from_spherical(k * 10.0, grid_el(j), SRP_DIST_M[d], p);
-                delays(p, dl);
-                for (int q = 0; q < DSP_NUM_PAIRS; q++) {
-                    *t++ = (float)dl[q];
-                }
+            double p[3], dl[DSP_NUM_PAIRS];
+            from_spherical(k * 10.0, grid_el(j), SRP_COARSE_DIST_M, p);
+            delays(p, dl);
+            for (int q = 0; q < DSP_NUM_PAIRS; q++) {
+                *t++ = (float)dl[q];
             }
         }
     }
@@ -402,6 +402,20 @@ static inline float corr_at(const dsp_result_t *r, int q, float delay)
     float frac = x - i0;
     const float *c = r->corr[q];
     return c[i0] * (1.0f - frac) + c[i0 + 1] * frac;
+}
+
+/* Power at a point from the stored correlations (linear interpolation, as the coarse grid): ~15 look-ups instead of
+ * 15 x n_band complex rotations of power_at, used by the refinement since 27.11.2026 (B took ~93 ms per frame) */
+static float interp_power_at(const dsp_result_t *r, float az, float el, float dist)
+{
+    double p[3], dl[DSP_NUM_PAIRS];
+    from_spherical(az, el, dist, p);
+    delays(p, dl);
+    float total = 0.0f;
+    for (int q = 0; q < DSP_NUM_PAIRS; q++) {
+        total += corr_at(r, q, (float)dl[q]);
+    }
+    return total;
 }
 
 /* Exact power at a point: sum over pairs of Re(sum_k W[k] e^{j 2 pi k tau / N}) / n_band (float, see the header) */
@@ -440,7 +454,7 @@ static void refine(const dsp_result_t *r, double *az_io, double *el_io, double *
     float az = (float)*az_io, el = (float)*el_io, dist = (float)SRP_DIST_M[0];
     float best = -INFINITY;
     for (int d = 0; d < SRP_N_DIST; d++) {   /* start distance: best on the grid (ties: larger distance) */
-        float p = power_at(r, az, el, (float)SRP_DIST_M[d]);
+        float p = interp_power_at(r, az, el, (float)SRP_DIST_M[d]);
         if (p >= best) {
             best = p;
             dist = (float)SRP_DIST_M[d];
@@ -464,7 +478,7 @@ static void refine(const dsp_result_t *r, double *az_io, double *el_io, double *
             }
             float e = fminf(fmaxf(el + NB[k][1] * step, -90.0f), 90.0f);
             float dm = fminf(fmaxf(dist * facs[NB[k][2] + 1], lo), hi);
-            float p = power_at(r, a, e, dm);
+            float p = interp_power_at(r, a, e, dm);
             if (p > best) {
                 best = p;
                 ca = a; ce = e; cd = dm;
@@ -484,7 +498,7 @@ static void refine(const dsp_result_t *r, double *az_io, double *el_io, double *
     *az_io = az;
     *el_io = el;
     *dist_io = dist;
-    *best_out = best;
+    *best_out = power_at(r, az, el, dist);   /* exact value for the confidence */
 }
 
 /* Best correlation value within +-3 samples of the predicted delays, parabolic refinement */
@@ -535,20 +549,14 @@ void localize_b(const dsp_result_t *r, loc_result_t *out, uint8_t map[DAQ_BLE_MA
         return;   /* no correlations (frame without a slot buffer) or no memory for the table */
     }
 
-    /* 1. coarse grid, map = max over distances */
+    /* 1. coarse grid at SRP_COARSE_DIST_M */
     const float *t = s_delay_table;
     float top = -INFINITY;
     for (int j = 0; j < SRP_N_EL; j++) {
-        for (int k = 0; k < SRP_N_AZ; k++) {
-            float best = -INFINITY;
-            for (int d = 0; d < SRP_N_DIST; d++, t += DSP_NUM_PAIRS) {
-                float pw = 0.0f;
-                for (int q = 0; q < DSP_NUM_PAIRS; q++) {
-                    pw += corr_at(r, q, t[q]);
-                }
-                if (pw > best) {
-                    best = pw;
-                }
+        for (int k = 0; k < SRP_N_AZ; k++, t += DSP_NUM_PAIRS) {
+            float best = 0.0f;
+            for (int q = 0; q < DSP_NUM_PAIRS; q++) {
+                best += corr_at(r, q, t[q]);
             }
             s_power[j][k] = best;
             if (best > top) {
@@ -611,6 +619,7 @@ void localize_b(const dsp_result_t *r, loc_result_t *out, uint8_t map[DAQ_BLE_MA
     }
 
     /* 3.-4. refinement, guided time differences, least squares (decision e) */
+    int n_out = 0;
     for (int s = 0; s < n_peaks; s++) {
         double az = peak_k[s] * 10.0, el = grid_el(peak_j[s]), dist = SRP_DIST_M[0], pw;
         refine(r, &az, &el, &dist, &pw);
@@ -623,7 +632,7 @@ void localize_b(const dsp_result_t *r, loc_result_t *out, uint8_t map[DAQ_BLE_MA
             from_spherical(az, el, dist, start);
             f = ls_locate(tau, start);
         }
-        loc_source_t *src = &out->src[s];
+        loc_source_t *src = &out->src[n_out++];
         double power = pw / DSP_NUM_PAIRS;
         if (f.ok) {
             to_spherical(f.pos, &src->az_deg, &src->el_deg, &src->dist_m);
@@ -636,9 +645,13 @@ void localize_b(const dsp_result_t *r, loc_result_t *out, uint8_t map[DAQ_BLE_MA
             src->confidence = (float)(power < 0.0 ? 0.0 : (power > 1.0 ? 1.0 : power));
             src->kind = 'D';
         }
+        if (s == 1 && angular_distance_deg(src->az_deg, src->el_deg, out->src[0].az_deg, out->src[0].el_deg) < SRP_MIN_SEP_DEG) {
+            n_out--;   /* the second peak ended on the first source (27.11 logs: half of the B frames) */
+            memset(src, 0, sizeof(*src));
+        }
     }
-    out->n_sources = (uint8_t)n_peaks;
-    if (n_peaks > 0) {
+    out->n_sources = (uint8_t)n_out;
+    if (n_out > 0) {
         out->kind = out->src[0].kind;
     }
 }

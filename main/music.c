@@ -24,7 +24,8 @@
 #define LAMBDA           (1.0f - 1.0f / AVG_FRAMES)
 #define MIN_WEIGHT       4.0f
 #define MDL_PENALTY      2.0f        /* E2 (26.11.2026): 1 = standard MDL, counted reflections as speakers */
-#define MU_N_AZ          360
+#define MU_AZ_STEP       2              /* coarse pseudospectrum step, deg (1 until 27.11.2026: C took ~32 ms per frame) */
+#define MU_N_AZ          (360 / MU_AZ_STEP)
 #define MU_BAND_LO_HZ    300.0
 #define MU_BAND_HI_HZ    2800.0
 #define DEN_MIN          1e-6f
@@ -83,7 +84,7 @@ static bool build_tables(void)
         s_freq[b] = (float)s_bin[b] * DAQ_SAMPLE_RATE_HZ / DSP_FRAME_LEN;
         for (int a = 0; a < MU_N_AZ; a++) {
             float are[MU_N_MICS], aim[MU_N_MICS];
-            steer((float)a, s_freq[b], are, aim);
+            steer((float)(a * MU_AZ_STEP), s_freq[b], are, aim);
             pair_products(are, aim, &s_z[(b * MU_N_AZ + a) * 2 * MU_N_PAIRS]);
         }
     }
@@ -223,6 +224,20 @@ static float mean_den_at(float az_deg)
     return total / MU_N_BANDS;
 }
 
+/* Pseudospectrum at any azimuth, steering computed on the fly (refinement between the coarse points) */
+static float spec_at(float az_deg)
+{
+    float sum = 0.0f;
+    for (int b = 0; b < MU_N_BANDS; b++) {
+        float are[MU_N_MICS], aim[MU_N_MICS], z[2 * MU_N_PAIRS];
+        steer(az_deg, s_freq[b], are, aim);
+        pair_products(are, aim, z);
+        float d = den(b, z);
+        sum += 1.0f / (d > DEN_MIN ? d : DEN_MIN);
+    }
+    return sum / MU_N_BANDS;
+}
+
 void music_reset(void)
 {
     memset(s_R, 0, sizeof(s_R));
@@ -317,7 +332,7 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
         }
     }
 
-    /* pseudospectrum on the 1 deg azimuth grid */
+    /* pseudospectrum on the coarse MU_AZ_STEP grid */
     for (int a = 0; a < MU_N_AZ; a++) {
         float sum = 0.0f;
         for (int b = 0; b < MU_N_BANDS; b++) {
@@ -347,10 +362,22 @@ bool localize_c(const dsp_result_t *r, loc_result_t *out)
         if (a < 0) {
             break;
         }
-        float ym = s_spec[(a + MU_N_AZ - 1) % MU_N_AZ], y0 = s_spec[a], yp = s_spec[(a + 1) % MU_N_AZ];
+        /* 1 deg values around the coarse peak: the odd ones computed, the even ones from the coarse grid; then the
+         * parabola through the best 1 deg value and its neighbours, as on the old 1 deg grid */
+        float c = (float)(a * MU_AZ_STEP);
+        float y[5] = { s_spec[(a + MU_N_AZ - 1) % MU_N_AZ], spec_at(c - 1.0f), s_spec[a], spec_at(c + 1.0f),
+                       s_spec[(a + 1) % MU_N_AZ] };   /* c-2 .. c+2 */
+        int m = 2;
+        if (y[1] > y[m]) {
+            m = 1;
+        }
+        if (y[3] > y[m]) {
+            m = 3;
+        }
+        float ym = y[m - 1], y0 = y[m], yp = y[m + 1];
         float d = ym - 2.0f * y0 + yp;
         float delta = d != 0.0f ? 0.5f * (ym - yp) / d : 0.0f;
-        float az = fmodf(a + delta, 360.0f);
+        float az = fmodf(c + (m - 2) + delta, 360.0f);
         if (az < 0.0f) {
             az += 360.0f;
         }

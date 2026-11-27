@@ -16,6 +16,7 @@
 #include "led_strip.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_rom_crc.h"
 #include "config.h"
 #include "daq.h"
 
@@ -27,11 +28,15 @@ daq_settings_t g_settings;
 
 #define NVS_NAMESPACE        "daq"
 #define NVS_KEY_SETTINGS     "settings"
-#define SETTINGS_VERSION     2   /* 2: + tracker_mode, output_mask (version 1 blobs are upgraded) */
+#define SETTINGS_VERSION     3   /* 3: + defaults_crc (older blobs are ignored) */
 
+/* defaults_crc = CRC of the firmware defaults (config.h) the blob was saved with. A build with other defaults
+ * (geometry, tracker, ...) ignores the stored settings, so a change in config.h takes effect without console
+ * commands; console changes are kept until the next build that changes the defaults. */
 typedef struct {
     uint16_t version;
     uint16_t size;
+    uint32_t defaults_crc;
     daq_settings_t data;
 } settings_blob_t;
 
@@ -48,10 +53,18 @@ static void settings_defaults(daq_settings_t *s)
     s->output_mask = DAQ_OUTPUT_MASK_DEFAULT;
 }
 
+static uint32_t defaults_crc(void)
+{
+    daq_settings_t d;
+    memset(&d, 0, sizeof(d));   /* padding bytes are part of the CRC */
+    settings_defaults(&d);
+    return esp_rom_crc32_le(0, (const uint8_t *)&d, sizeof(d));
+}
+
 static esp_err_t settings_save(void)
 {
     g_daq.settings_version++;
-    settings_blob_t blob = { .version = SETTINGS_VERSION, .size = sizeof(daq_settings_t) };
+    settings_blob_t blob = { .version = SETTINGS_VERSION, .size = sizeof(daq_settings_t), .defaults_crc = defaults_crc() };
     portENTER_CRITICAL(&s_settings_lock);
     blob.data = g_settings;
     portEXIT_CRITICAL(&s_settings_lock);
@@ -85,15 +98,13 @@ esp_err_t settings_init(void)
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
         settings_blob_t blob;
         size_t len = sizeof(blob);
-        /* version 1 had the same fields up to map_rate_hz (the struct padding keeps the blob size) */
-        size_t v1_size = offsetof(daq_settings_t, tracker_mode);
         bool read = nvs_get_blob(h, NVS_KEY_SETTINGS, &blob, &len) == ESP_OK && len == sizeof(blob);
-        if (read && blob.version == SETTINGS_VERSION && blob.size == sizeof(daq_settings_t)) {
+        if (read && blob.version == SETTINGS_VERSION && blob.size == sizeof(daq_settings_t) &&
+            blob.defaults_crc == defaults_crc()) {
             g_settings = blob.data;
             ESP_LOGI(TAG, "settings loaded from NVS");
-        } else if (read && blob.version == 1 && blob.size >= v1_size) {
-            memcpy(&g_settings, &blob.data, v1_size);   /* new fields keep their defaults */
-            ESP_LOGI(TAG, "settings version 1 loaded from NVS (tracker and outputs: defaults)");
+        } else if (read) {
+            ESP_LOGW(TAG, "firmware defaults changed since the settings were saved: using the defaults of config.h");
         } else {
             ESP_LOGI(TAG, "no valid settings in NVS, using defaults");
         }
