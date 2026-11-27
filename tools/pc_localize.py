@@ -120,7 +120,8 @@ class AzKalman:
 # difference is the rotation of the arms group relative to the body (MATCH_*), and the hybrid (H) combines both
 # directions in the body frame, weighted by their accuracy (aperture and closure error).
 GROUP_BODY, GROUP_ARMS = (0, 1, 2), (3, 4, 5)
-CLOSURE_MAX_US = {"G": 25.0, "R": 80.0}       # |tau_ab - tau_ac + tau_bc| above this = inconsistent frame
+CLOSURE_MAX_US = {"G": 40.0, "R": 80.0}       # |tau_ab - tau_ac + tau_bc| above this = inconsistent frame
+GROUP_COS_EL_MIN = 0.5
 CLOSURE_FLOOR_US = {"G": 5.0, "R": 10.0}       # accuracy floor for the weights
 MATCH_FRAMES = 150                             # frames with both groups valid used for the offset (~5 s of voice)
 MATCH_MIN = 10                                 # before this many, the hybrid does not rotate the arms result
@@ -521,7 +522,8 @@ class PcLocalizer:
 
     def _group(self, key, r):
         d = group_direction(self.geometry, r, GROUP_BODY if key == "G" else GROUP_ARMS)
-        d["ok"] = (abs(d["closure_us"]) <= CLOSURE_MAX_US[key] and 0.2 <= d["cos_el"] <= 1.3)
+        # as main/kalman.c (tuned 27.11.2026): cos_el < 0.5 means delays ~0, a random direction
+        d["ok"] = (abs(d["closure_us"]) <= CLOSURE_MAX_US[key] and GROUP_COS_EL_MIN <= d["cos_el"] <= 1.3)
         # angular accuracy ~ timing error / aperture (rad -> deg)
         d["sigma_deg"] = float(np.degrees(max(abs(d["closure_us"]), CLOSURE_FLOOR_US[key]) / d["aperture_us"]))
         return d
