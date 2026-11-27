@@ -87,11 +87,12 @@ static int pair_index(int i, int j)
     return 0;
 }
 
-/* Plane wave from the 3 pairs of one group (mics assumed in a horizontal plane): azimuth, |elevation|;
- * a = first mic of the group (0 body, 3 arms) */
-static bool group_direction(const dsp_result_t *r, int a, meas_t *out)
+/* Plane wave from the 3 pairs of one group (mics assumed in a horizontal plane): azimuth, |elevation|, closure;
+ * a = first mic of the group (0 body, 3 arms). g->ok = consistent enough for the filter. */
+static void group_fit(const dsp_result_t *r, int a, group_dir_t *g_out)
 {
     bool arms = a >= 3;
+    memset(g_out, 0, sizeof(*g_out));
     const int g[3] = { a, a + 1, a + 2 };
     const int pi[3] = { g[0], g[0], g[1] }, pj[3] = { g[1], g[2], g[2] };
     double rows[3][2], y[3];
@@ -112,20 +113,32 @@ static bool group_direction(const dsp_result_t *r, int a, meas_t *out)
     }
     double det = a00 * a11 - a01 * a01;
     if (fabs(det) < 1e-20) {
-        return false;
+        return;
     }
     double vx = (a11 * b0 - a01 * b1) / det, vy = (a00 * b1 - a01 * b0) / det;
     double c = g_settings.speed_of_sound_mps;
     double closure_us = (y[0] - y[1] + y[2]) * 1e6;
     double cos_el = sqrt(vx * vx + vy * vy) * c;
-    if (fabs(closure_us) > (arms ? R_CLOSURE_MAX_US : G_CLOSURE_MAX_US) || cos_el < 0.2 || cos_el > 1.3) {
-        return false;
-    }
     double az = atan2(vy, vx) * 180.0 / M_PI;
-    out->az = az < 0.0 ? az + 360.0 : az;
-    out->el = acos(cos_el < 1.0 ? cos_el : 1.0) * 180.0 / M_PI;
-    out->sigma = arms ? K_NOISE_R : K_NOISE_G;   /* fixed accuracy of each method, as pc_localize */
-    return true;
+    g_out->az = (float)(az < 0.0 ? az + 360.0 : az);
+    g_out->el = (float)(acos(cos_el < 1.0 ? cos_el : 1.0) * 180.0 / M_PI);
+    g_out->cos_el = (float)cos_el;
+    g_out->closure_us = (float)closure_us;
+    g_out->ok = fabs(closure_us) <= (arms ? R_CLOSURE_MAX_US : G_CLOSURE_MAX_US) && cos_el >= 0.2 && cos_el <= 1.3;
+}
+
+void group_directions(const dsp_result_t *r, group_dir_t *body, group_dir_t *arms)
+{
+    group_fit(r, 0, body);
+    group_fit(r, 3, arms);
+}
+
+/* Debug state of the last kalman_update() (detection CSV) */
+static kalman_debug_t s_dbg;
+
+void kalman_debug(kalman_debug_t *out)
+{
+    *out = s_dbg;
 }
 
 static void start(const meas_t *m, int n, double az)
@@ -146,6 +159,8 @@ static void start(const meas_t *m, int n, double az)
     s_npend = 0;
     s_have = true;
     s_id = s_id == 255 ? 1 : s_id + 1;
+    s_dbg.event = isnan(az) ? 'S' : 'J';
+    s_dbg.n_used = 1;     /* start (first / after a reset) or jump to agreeing outliers */
 }
 
 /* One frame; returns false before the first measurement. *age_s = time since the last accepted measurement */
@@ -155,6 +170,8 @@ static bool step(meas_t *m, int n, double *az, double *el, double *age_s)
     if (n > 0 && s_have && s_since * dt > K_RESET_S) {
         s_have = false;                               /* long silence: start afresh on this measurement */
     }
+    s_dbg.n_meas = (uint8_t)n;
+    s_dbg.n_used = 0;
     if (s_have) {
         /* predict: F = [[1, dt], [0, 1]], Q = K_Q [[dt^4/4, dt^3/2], [dt^3/2, dt^2]] */
         s_x[0] += dt * s_x[1];
@@ -200,6 +217,7 @@ static bool step(meas_t *m, int n, double *az, double *el, double *age_s)
                     used++;
                 }
             }
+            s_dbg.n_used = (uint8_t)used;
             if (used) {
                 s_since = 0;
                 s_npend = 0;
@@ -259,12 +277,15 @@ int kalman_update(const dsp_result_t *r, const loc_result_t *loc, track_out_t ou
 {
     meas_t m[3 + DAQ_BLE_MAX_SOURCES];
     int n = 0;
+    s_dbg.event = '-';
+    s_dbg.valid = false;
     if (r->voice) {
-        if (group_direction(r, 0, &m[n])) {
-            n++;
-        }
-        if (group_direction(r, 3, &m[n])) {
-            n++;
+        group_dir_t g[2];
+        group_directions(r, &g[0], &g[1]);
+        for (int k = 0; k < 2; k++) {
+            if (g[k].ok) {   /* fixed accuracy of each method, as pc_localize */
+                m[n++] = (meas_t) { g[k].az, g[k].el, k ? K_NOISE_R : K_NOISE_G };
+            }
         }
         if (loc && loc->n_sources > 0) {
             double sigma = loc->alg == 'A' ? K_NOISE_A : (loc->alg == 'B' ? K_NOISE_B : K_NOISE_C);
@@ -272,10 +293,16 @@ int kalman_update(const dsp_result_t *r, const loc_result_t *loc, track_out_t ou
         }
     }
     double az, el, age;
-    if (!step(m, n, &az, &el, &age) || age > K_HOLD_S) {
+    bool have = step(m, n, &az, &el, &age);
+    double sd = sqrt(s_p[0][0] > 0.0 ? s_p[0][0] : 0.0);
+    if (have) {
+        s_dbg = (kalman_debug_t) { .n_meas = s_dbg.n_meas, .n_used = s_dbg.n_used, .event = s_dbg.event, .valid = true,
+                                   .az = (float)az, .speed = (float)s_x[1], .sd = (float)sd, .el = (float)el,
+                                   .age_s = (float)age };
+    }
+    if (!have || age > K_HOLD_S) {
         return 0;
     }
-    double sd = sqrt(s_p[0][0] > 0.0 ? s_p[0][0] : 0.0);
     out[0] = (track_out_t) {
         .id = s_id, .az_deg = (float)az, .el_deg = (float)el, .dist_m = 0.0f,
         .confidence = (float)(1.0 / (1.0 + sd / 10.0)),   /* 0.5 at 10 deg standard deviation */

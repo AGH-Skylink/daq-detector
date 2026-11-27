@@ -50,6 +50,8 @@ static const char *TAG = "dsp";
 #define MAX_LAG_LIMIT   200          /* > any physical lag + 2 for arrays up to ~1.4 m */
 #define QUEUE_BLOCKS    24           /* ~160 ms of audio */
 #define CORR_LEN        (2 * MAX_LAG_LIMIT + 3)
+#define CSV_LINE_MAX    1400         /* one detection CSV line with the analysis columns (~700 B typical) */
+#define CSV_HEADER_MAX  1600
 
 typedef struct {
     uint64_t first_frame;
@@ -249,6 +251,8 @@ static void process_frame(uint64_t frame, dsp_result_t *out, bool live)
     compute_spectra();
     out->frame = frame;
     out->voice = vad(&out->energy_db, live && DAQ_VAD_STEADY_FRAMES > 0);
+    out->floor_db = s_floor_db;
+    out->common_mode = false;
     out->k_lo = s_k_lo;
     out->n_band = s_nb;
     for (int p = 0; p < DSP_NUM_PAIRS; p++) {
@@ -265,6 +269,7 @@ static void process_frame(uint64_t frame, dsp_result_t *out, bool live)
     }
     if (live && out->voice && common_mode(out)) {
         out->voice = false;
+        out->common_mode = true;
         g_daq.dsp_common_mode++;
     }
     g_daq.dsp_frame_us = (uint32_t)(esp_timer_get_time() - t0);
@@ -293,7 +298,11 @@ int dsp_csv_header(char *buf, size_t size, const char *wav_name, uint64_t first_
         n += snprintf(buf + n, size - n, ",p%d%d", PAIR_I[p] + 1, PAIR_J[p] + 1);
     }
     n += snprintf(buf + n, size - n, ",alg,kind,speakers,az_deg,el_deg,dist_m,conf,res_us,pairs,az2_deg,el2_deg,dist2_m,conf2"
-                                     ",tracks,t1_id,t1_az_deg,t1_el_deg,t1_dist_m,t1_conf,t2_id,t2_az_deg,t2_el_deg,t2_dist_m,t2_conf\n");
+                                     ",tracks,t1_id,t1_az_deg,t1_el_deg,t1_dist_m,t1_conf,t2_id,t2_az_deg,t2_el_deg,t2_dist_m,t2_conf");
+    /* analysis columns (0.9.0), see csv_extra(): every algorithm / tracker stage of the frame */
+    n += snprintf(buf + n, size - n, ",floor_db,cm,skip,below,loc_us,a_kind,a_az_deg,a_el_deg,a_dist_m,a_res_us"
+                                     ",g_ok,g_az_deg,g_el_deg,g_cos_el,g_closure_us,r_ok,r_az_deg,r_el_deg,r_cos_el,r_closure_us"
+                                     ",k_n,k_used,k_event,k_az_deg,k_speed_dps,k_sd_deg,k_el_deg,k_age_s\n");
     return n < (int)size ? n : (int)size - 1;
 }
 
@@ -310,12 +319,56 @@ static int csv_tracks(char *buf, size_t size, const track_out_t *trk, int n_trk)
             n += snprintf(buf + n, size - n, ",,,,,");
         }
     }
-    n += snprintf(buf + n, size - n, "\n");
+    return n;
+}
+
+/* Analysis columns of a frame: VAD floor, rejections, algorithm A on every voice frame (cheap, a reference for B / C),
+ * the body / arm group directions (Kalman G / R), the Kalman state */
+typedef struct {
+    bool     skipped;                 /* voice frame without localization (no free slot) */
+    int      below;                   /* sources dropped by DAQ_MIN_ELEVATION_DEG */
+    uint32_t loc_us;                  /* localization time of this frame, 0 = not run */
+    const loc_result_t *a;            /* algorithm A on this frame, NULL = not run */
+    bool     kalman;                  /* tracker mode 4 ran on this frame */
+} csv_extra_t;
+
+static int csv_extra(char *buf, size_t size, const dsp_result_t *r, const csv_extra_t *x)
+{
+    int n = snprintf(buf, size, ",%.2f,%d,%d,%d,%lu", r->floor_db, r->common_mode ? 1 : 0, x->skipped ? 1 : 0, x->below,
+                     (unsigned long)x->loc_us);
+    if (x->a && x->a->n_sources > 0) {
+        const loc_source_t *s = &x->a->src[0];
+        n += snprintf(buf + n, size - n, ",%c,%.2f,%.2f,%.3f,%.2f", x->a->kind, s->az_deg, s->el_deg, s->dist_m, x->a->rms_us);
+    } else {
+        n += snprintf(buf + n, size - n, x->a ? ",-,,,," : ",,,,,");
+    }
+    if (r->voice) {
+        group_dir_t g[2];
+        group_directions(r, &g[0], &g[1]);
+        for (int k = 0; k < 2 && n < (int)size; k++) {
+            n += snprintf(buf + n, size - n, ",%d,%.2f,%.2f,%.3f,%.2f", g[k].ok ? 1 : 0, g[k].az, g[k].el, g[k].cos_el,
+                          g[k].closure_us);
+        }
+    } else {
+        n += snprintf(buf + n, size - n, ",,,,,,,,,,");
+    }
+    kalman_debug_t k = { 0 };
+    if (x->kalman && n < (int)size) {
+        kalman_debug(&k);
+    }
+    if (x->kalman && k.valid) {
+        n += snprintf(buf + n, size - n, ",%u,%u,%c,%.2f,%.2f,%.2f,%.2f,%.3f", k.n_meas, k.n_used, k.event, k.az, k.speed,
+                      k.sd, k.el, k.age_s);
+    } else if (x->kalman) {
+        n += snprintf(buf + n, size - n, ",%u,%u,%c,,,,,", k.n_meas, k.n_used, k.event);
+    } else {
+        n += snprintf(buf + n, size - n, ",,,,,,,,");
+    }
     return n;
 }
 
 static int csv_line(char *buf, size_t size, const dsp_result_t *r, const loc_result_t *loc,
-                    const track_out_t *trk, int n_trk)
+                    const track_out_t *trk, int n_trk, const csv_extra_t *x)
 {
     int n = snprintf(buf, size, "%llu,%d,%.2f", (unsigned long long)r->frame, r->voice ? 1 : 0, r->energy_db);
     for (int p = 0; p < DSP_NUM_PAIRS && n < (int)size; p++) {
@@ -328,6 +381,12 @@ static int csv_line(char *buf, size_t size, const dsp_result_t *r, const loc_res
         n += snprintf(buf + n, size - n, ",,,,,,,,,,,,,");
         if (n < (int)size) {
             n += csv_tracks(buf + n, size - n, trk, n_trk);
+        }
+        if (n < (int)size) {
+            n += csv_extra(buf + n, size - n, r, x);
+        }
+        if (n < (int)size) {
+            n += snprintf(buf + n, size - n, "\n");
         }
         return n < (int)size ? n : (int)size - 1;
     }
@@ -349,6 +408,12 @@ static int csv_line(char *buf, size_t size, const dsp_result_t *r, const loc_res
     }
     if (n < (int)size) {
         n += csv_tracks(buf + n, size - n, trk, n_trk);
+    }
+    if (n < (int)size) {
+        n += csv_extra(buf + n, size - n, r, x);
+    }
+    if (n < (int)size) {
+        n += snprintf(buf + n, size - n, "\n");
     }
     return n < (int)size ? n : (int)size - 1;
 }
@@ -493,7 +558,7 @@ static long wav_open_data(FILE *f)
 
 static void run_replay(int index)
 {
-    char wav[48], csv[48], name[24], line[800];   /* sized for any int index (-Wformat-truncation at -O2) */
+    char wav[48], csv[48], name[24], line[CSV_LINE_MAX];   /* sized for any int index (-Wformat-truncation at -O2) */
     snprintf(name, sizeof(name), "REC%05d.WAV", index);
     snprintf(wav, sizeof(wav), DAQ_SD_MOUNT_POINT "/%s", name);
     snprintf(csv, sizeof(csv), DAQ_SD_MOUNT_POINT "/PLY%05d.CSV", index);
@@ -508,9 +573,9 @@ static void run_replay(int index)
         }
         return;
     }
-    char *header = malloc(1024);
+    char *header = malloc(CSV_HEADER_MAX);
     if (header) {
-        dsp_csv_header(header, 1024, name, 0);
+        dsp_csv_header(header, CSV_HEADER_MAX, name, 0);
         fputs(header, out);
         free(header);
     }
@@ -522,7 +587,7 @@ static void run_replay(int index)
     kalman_reset();
     music_reset();
     dsp_result_t r;
-    loc_result_t loc;
+    loc_result_t loc, aloc;
     track_out_t trk[DAQ_TRACK_MAX];
     bool map_fresh;
     long pos = 0, n_frames = 0, n_voice = 0;
@@ -534,9 +599,20 @@ static void run_replay(int index)
         busy_us += g_daq.dsp_frame_us;
         n_frames++;
         n_voice += r.voice;
+        int64_t t1 = esp_timer_get_time();
         const loc_result_t *lp = locate(&r, g_settings.algorithm, &loc, &map_fresh);
+        csv_extra_t ex = { .loc_us = r.voice ? (uint32_t)(esp_timer_get_time() - t1) : 0 };
+        if (r.voice) {
+            if (g_settings.algorithm == DAQ_ALG_A_GCC_LS) {
+                ex.a = lp;
+            } else {
+                localize_a(&r, &aloc);
+                ex.a = &aloc;
+            }
+        }
         int n_trk = track(&r, lp, trk);
-        fwrite(line, 1, csv_line(line, sizeof(line), &r, lp, trk, n_trk), out);
+        ex.kalman = s_track_mode == DAQ_TRACK_KALMAN;
+        fwrite(line, 1, csv_line(line, sizeof(line), &r, lp, trk, n_trk, &ex), out);
         if (pos + DSP_HOP + N > frames) {
             break;
         }
@@ -557,8 +633,9 @@ static void run_replay(int index)
 /* ============================== core 0: localization ============================== */
 
 /* Live: drops sources below DAQ_MIN_ELEVATION_DEG (interference from below); NULL if none is left */
-static const loc_result_t *gate_elevation(const loc_result_t *lp, loc_result_t *loc)
+static const loc_result_t *gate_elevation(const loc_result_t *lp, loc_result_t *loc, int *below)
 {
+    *below = 0;
     if (!lp || lp->n_sources == 0) {
         return lp;
     }
@@ -571,6 +648,7 @@ static const loc_result_t *gate_elevation(const loc_result_t *lp, loc_result_t *
     if (n == lp->n_sources) {
         return lp;
     }
+    *below = lp->n_sources - n;
     loc->n_sources = (uint8_t)n;
     if (n == 0) {
         loc->kind = '-';
@@ -620,11 +698,11 @@ static void slot_attach(int8_t slot, dsp_result_t *r)
 
 static void loc_task(void *arg)
 {
-    static char line[800];
-    static char header[1024];
+    static char line[CSV_LINE_MAX];
+    static char header[CSV_HEADER_MAX];
     bool usb_header_sent = false;
     loc_msg_t m;
-    loc_result_t loc;
+    loc_result_t loc, aloc;
     track_out_t trk[DAQ_TRACK_MAX];
     bool map_fresh;
 
@@ -640,6 +718,7 @@ static void loc_task(void *arg)
         }
         slot_attach(m.slot, &m.r);
         const loc_result_t *lp;
+        csv_extra_t ex = { .skipped = m.skipped };
         if (m.skipped) {
             /* no buffers: like a frame without a result; C still decays its covariance (no voice -> no data read) */
             map_fresh = false;
@@ -650,18 +729,31 @@ static void loc_task(void *arg)
                 locate(&quiet, m.alg, &loc, &map_fresh);
             }
         } else {
+            int64_t t1 = esp_timer_get_time();
             lp = locate(&m.r, m.alg, &loc, &map_fresh);
-            lp = gate_elevation(lp, &loc);
+            if (m.r.voice) {
+                ex.loc_us = (uint32_t)(esp_timer_get_time() - t1);
+            }
+            if (m.r.voice && m.alg == DAQ_ALG_A_GCC_LS) {
+                aloc = loc;                         /* A before the elevation gate */
+                ex.a = &aloc;
+            }
+            lp = gate_elevation(lp, &loc, &ex.below);
         }
-        int n_trk = track(&m.r, lp, trk);
-        publish(&m.r, lp, map_fresh, trk, n_trk);
         bool to_sd = g_daq.recording && m.r.frame >= g_daq.rec_first_frame;
         bool to_usb = g_daq.streaming;
+        if ((to_sd || to_usb) && m.r.voice && !ex.a) {
+            localize_a(&m.r, &aloc);                /* reference for B / C in the CSV only, ~1 ms */
+            ex.a = &aloc;
+        }
+        int n_trk = track(&m.r, lp, trk);
+        ex.kalman = s_track_mode == DAQ_TRACK_KALMAN;
+        publish(&m.r, lp, map_fresh, trk, n_trk);
         if (!to_usb) {
             usb_header_sent = false;
         }
         if (to_sd || to_usb) {
-            int len = csv_line(line, sizeof(line), &m.r, lp, trk, n_trk);
+            int len = csv_line(line, sizeof(line), &m.r, lp, trk, n_trk, &ex);
             if (to_sd && !storage_push_csv(line, len)) {
                 g_daq.csv_dropped_lines++;
             }

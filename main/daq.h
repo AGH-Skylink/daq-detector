@@ -154,6 +154,8 @@ typedef struct {
     uint64_t frame;                   /* first sample of the frame (capture index, or WAV index in replay) */
     bool     voice;
     float    energy_db;
+    float    floor_db;                /* VAD noise floor used for this frame */
+    bool     common_mode;             /* live: voice rejected as common-mode interference (DAQ_CM_*) */
     float    tau_us[DSP_NUM_PAIRS];   /* tau_ij = t_i - t_j */
     float    peak[DSP_NUM_PAIRS];
     /* for SRP-PHAT (valid until the next frame): correlation r(n), n = -(L+1)..L+1, and PHAT cross spectra */
@@ -214,6 +216,25 @@ int track_update(uint64_t frame, const loc_result_t *loc, track_out_t out[DAQ_TR
 /* kalman.c — tracker mode 4 (reference: tools/pc_localize.py, K). Call for every frame; returns 0 or 1 track. */
 void kalman_reset(void);
 int kalman_update(const dsp_result_t *r, const loc_result_t *loc, track_out_t out[DAQ_TRACK_MAX]);
+
+/* Plane-wave direction of the body (M1-M3) and arm (M4-M6) groups: the G / R measurements of the Kalman filter */
+typedef struct {
+    float az, el;                 /* el = |elevation| (sign not observable in a horizontal group) */
+    float cos_el;                 /* |slowness| x c: 1 = horizontal plane wave; small = delays ~0 */
+    float closure_us;             /* tau_ab - tau_ac + tau_bc, 0 for a consistent frame */
+    bool  ok;                     /* used by the filter */
+} group_dir_t;
+void group_directions(const dsp_result_t *r, group_dir_t *body, group_dir_t *arms);
+
+/* State after the last kalman_update() (detection CSV) */
+typedef struct {
+    bool    valid;                /* the filter has an estimate */
+    uint8_t n_meas, n_used;       /* measurements of this frame, accepted by the gate */
+    char    event;                /* '-' update / coast, 'S' start, 'J' jump to agreeing outliers */
+    float   az, speed, sd, el;    /* deg, deg/s, sqrt(P00) deg, deg */
+    float   age_s;                /* since the last accepted measurement */
+} kalman_debug_t;
+void kalman_debug(kalman_debug_t *out);
 
 /* ble.c — localization output sent over BLE (docs/ble_gatt.md) */
 typedef struct {

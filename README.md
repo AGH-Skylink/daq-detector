@@ -288,7 +288,7 @@ e.g. from `simulate_wav.py`; any 6-channel 16-bit 48 kHz WAV), processes it fram
 and writes `PLYnnnnn.CSV` with `first_frame=0`. Compare on the PC: `python tools/localize_wav.py RECnnnnn.WAV --compare PLYnnnnn.CSV`
 (target max |Δτ| ≤ 1 µs).
 
-CSV format (both modes): header line `# daq-detector 0.8.0 wav=RECnnnnn.WAV first_frame=… fs=48000 c=… alg=A|B|C trk=AZ|AZEL|ELLIPSE mics=x,y,z;…` (geometry,
+CSV format (both modes): header line `# daq-detector 0.9.0 wav=RECnnnnn.WAV first_frame=… fs=48000 c=… alg=A|B|C trk=AZ|AZEL|ELLIPSE|KALMAN mics=x,y,z;…` (geometry,
 speed of sound, algorithm and tracker mode actually used, mm), column line, then
 `frame, vad, energy_db, t12…t56 (µs), p12…p56, alg, kind, speakers, az_deg, el_deg, dist_m, conf, res_us, pairs, az2_deg, el2_deg, dist2_m, conf2,
 tracks, t1_id, t1_az_deg, t1_el_deg, t1_dist_m, t1_conf, t2_id, t2_az_deg, t2_el_deg, t2_dist_m, t2_conf`.
@@ -297,6 +297,18 @@ tracks, t1_id, t1_az_deg, t1_el_deg, t1_dist_m, t1_conf, t2_id, t2_az_deg, t2_el
 C reports azimuths only (`el_deg` = 0, `dist_m` = 0).
 Localization columns are empty for frames without voice; tracker columns are on every line (`tracks` = confirmed tracks = speakers,
 then the two most confident). A replay starts with an empty tracker (as `localize_wav.py`), live tracking restarts after it.
+
+Analysis columns (0.9.0, after `t2_conf`, for tuning the algorithms and trackers from a recording of the device):
+
+| Columns | Meaning |
+|---|---|
+| `floor_db` | VAD noise floor of the frame (voice = `energy_db` > floor + margin) |
+| `cm`, `skip`, `below` | 1 = voice rejected as common-mode interference; 1 = voice frame of B / C not localized (core 0 busy); number of sources dropped by the elevation gate |
+| `loc_us` | localization time of the selected algorithm on this frame |
+| `a_kind, a_az_deg, a_el_deg, a_dist_m, a_res_us` | algorithm A on every voice frame (whatever is selected; before the elevation gate), the reference for B / C; `-` = no result |
+| `g_ok, g_az_deg, g_el_deg, g_cos_el, g_closure_us` | plane wave of the body group M1–M3 (Kalman measurement G): `ok` = used by the filter, `cos_el` ≈ 1 for a horizontal source, small = delays ~0 (direction unreliable), `closure` ≈ 0 for a consistent frame |
+| `r_ok … r_closure_us` | the same for the arms M4–M6 (measurement R) |
+| `k_n, k_used, k_event, k_az_deg, k_speed_dps, k_sd_deg, k_el_deg, k_age_s` | Kalman (tracker mode 4 only): measurements of the frame / accepted by the gate, event (`-` update or coast, `S` start, `J` jump to agreeing outliers), state (azimuth, speed, standard deviation), elevation, time since the last accepted measurement |
 
 For voice frames with algorithm A or B selected (`alg 1` / `alg 2`, BLE `07 01` / `07 02`) the DSP calls `localize_a()` / `localize_b()`;
 the sources go to BLE (Raw result; distance 0 = unknown) and, for B, the 36 × 18 power map (SRP map characteristic) at the rate set by the app.
