@@ -52,9 +52,10 @@ K_COAST_DAMP = 1.0           # per frame without an accepted measurement the spe
                              # estimate does not keep sweeping round while it is held
 # elevation filter (27.11.2026, as main/kalman.c): the elevation of A / B through its own constant-velocity filter
 # with a gate; near the zenith the azimuth noise and the minimum gate grow as 1 / cos(elevation)
-K_Q_EL = 1600.0
+K_Q_EL = 200.0
 K_NOISE_EL = 18.0
 K_EL_GATE_MIN_DEG = 10.0
+K_EL_GATE_SIGMA = 2.5
 K_EL_START_SD, K_EL_SPEED_SD = 90.0, 30.0
 K_COS_EL_MIN = 0.35
 
@@ -102,7 +103,7 @@ class AzKalman:
                     if el is not None:
                         y = el - self.e[0]
                         s = self.Pe[0, 0] + K_NOISE_EL ** 2
-                        if abs(y) <= max(K_EL_GATE_MIN_DEG, K_GATE_SIGMA * np.sqrt(s)):
+                        if abs(y) <= max(K_EL_GATE_MIN_DEG, K_EL_GATE_SIGMA * np.sqrt(s)):
                             k = self.Pe[:, 0] / s
                             self.e = self.e + k * y
                             self.Pe = self.Pe - np.outer(k, self.Pe[0, :])

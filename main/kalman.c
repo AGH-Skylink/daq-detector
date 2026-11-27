@@ -50,8 +50,10 @@
 #define K_NOISE_R          7.7
 #define K_NOISE_C          10.0
 
-/* elevation filter (az x el logs of 27.11.2026) */
-#define K_Q_EL             1600.0     /* (deg/s^2)^2 */
+/* elevation filter (az x el logs of 27.11.2026; Q 1600 and gate 3.5 sigma until the SRP + Kalman logs 134724-134816:
+ * the gate let nearly every B elevation through, the track drifted up to ~40 deg on a ~15 deg horizontal circle) */
+#define K_Q_EL             200.0      /* (deg/s^2)^2 */
+#define K_EL_GATE_SIGMA    2.5
 #define K_NOISE_EL         18.0       /* deg, A and B */
 #define K_EL_GATE_MIN_DEG  10.0
 #define K_EL_START_SD      90.0       /* start without an elevation measurement (C, G and R only) */
@@ -266,7 +268,7 @@ static bool step(meas_t *m, int n, double *az, double *el, double *age_s)
                 if (m[i].has_el) {
                     double ye = m[i].el - s_e[0];
                     double se = s_pe[0][0] + K_NOISE_EL * K_NOISE_EL;
-                    double egate = K_GATE_SIGMA * sqrt(se);
+                    double egate = K_EL_GATE_SIGMA * sqrt(se);
                     if (fabs(ye) <= (egate > K_EL_GATE_MIN_DEG ? egate : K_EL_GATE_MIN_DEG)) {
                         correct(s_e, s_pe, ye, se);
                         used++;

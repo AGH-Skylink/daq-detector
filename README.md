@@ -408,8 +408,9 @@ measurement is ≤ 0.8 s old (id changes after ≥ 3 s of silence). Parameters t
 source going round at 1–1.5 m, C / A / B) against a monotone fit of all measurements: backward motion 205 / 105 / 104° →
 37 / 15 / 27°, frame-to-frame jumps > 15° 4 → 0, median error ~2°, coverage 97–99 %. The groups use the geometry in NVS
 as it is: calibrate the mics first.
-Elevation (27.11.2026): a second constant-velocity filter (1600 (°/s)²) on the elevation of the A / B source (noise 18°,
-3.5 σ / ≥ 10° gate; G, R and C give the azimuth only); near the zenith the azimuth noise and its minimum gate grow as
+Elevation (27.11.2026): a second constant-velocity filter (200 (°/s)²) on the elevation of the A / B source (noise 18°,
+2.5 σ / ≥ 10° gate; G, R and C give the azimuth only; with 1600 (°/s)² and 3.5 σ the track drifted up to ~40° on a ~15°
+horizontal circle with B, now median 5° from the running median of the measurements, frame-to-frame p90 1°); near the zenith the azimuth noise and its minimum gate grow as
 1 / cos(elevation), at most × 1 / 0.35. On the two half-circle-over-the-array logs (det_20261127_130303 / 130422) the
 jumps > 15° per frame went from 164 / 52 to 2 / 4 and the extra tracks of the AZEL tracker (up to 90 % of the frames)
 are gone (one track); the azimuth-only logs above are unchanged.
