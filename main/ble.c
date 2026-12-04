@@ -46,6 +46,7 @@ static const char *TAG = "ble";
 #define RESULT_TIMEOUT_MS  500     /* result older than this is reported as not valid */
 #define BLE_CONN_ITVL_MIN        9       /* x 1.25 ms = 11.25 ms (Android "high priority") */
 #define BLE_CONN_ITVL_MAX        24      /* 30 ms: below the 32 ms Result period */
+#define ADV_RETRY_MS             500     /* not connected and not advertising: try again this often */
 #define BLE_SUPERVISION_TIMEOUT  200     /* x 10 ms = 2 s without a packet -> link lost (phones use up to 20 s) */
 #define DIAG_PERIOD_MS     1000
 #define ATT_ERR_APP        0x80
@@ -82,6 +83,7 @@ static char s_name[24] = DAQ_BLE_NAME_PREFIX "0000";
 
 static volatile uint16_t s_seq;
 static volatile uint32_t s_notify_errors;
+static volatile bool s_synced;               /* host and controller in sync (on_sync .. on_reset) */
 
 /* Latest localization output, written by ble_publish_*() */
 typedef struct {
@@ -501,9 +503,13 @@ static void advertise(void)
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
     rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
-    if (rc != 0 && rc != BLE_HS_EALREADY) {
-        ESP_LOGE(TAG, "adv_start: %d", rc);
+    static int last_rc;
+    if (rc != 0 && rc != BLE_HS_EALREADY && rc != last_rc) {
+        ESP_LOGW(TAG, "adv_start: %d (retried by the BLE task)", rc);
+    } else if (rc == 0 && last_rc != 0) {
+        ESP_LOGI(TAG, "advertising again");
     }
+    last_rc = rc == BLE_HS_EALREADY ? 0 : rc;
 }
 
 static void on_sync(void)
@@ -517,11 +523,13 @@ static void on_sync(void)
     ble_svc_gap_device_name_set(s_name);
 
     ESP_LOGI(TAG, "advertising as %s", s_name);
+    s_synced = true;
     advertise();
 }
 
 static void on_reset(int reason)
 {
+    s_synced = false;
     ESP_LOGW(TAG, "host reset (reason %d)", reason);
 }
 
@@ -683,6 +691,7 @@ static void ble_task(void *arg)
     TickType_t last_diag = last_wake;
     TickType_t last_map = last_wake;
     TickType_t last_scope = last_wake;
+    TickType_t last_adv_try = last_wake;
 
     while (true) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(DAQ_BLE_HOP_MS));
@@ -690,10 +699,17 @@ static void ble_task(void *arg)
         test_pattern_update();
 #endif
         uint16_t seq = s_seq++;
+        TickType_t now = xTaskGetTickCount();
         if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
+            /* Not connected and not advertising = invisible for good. Seen 04.12.2026: a phone connecting right
+             * after boot and dropping at once left the connection object allocated when the connect event
+             * restarted advertising (adv_start 6 = BLE_HS_ENOMEM), and nothing tried again. */
+            if (s_synced && !ble_gap_adv_active() && now - last_adv_try >= pdMS_TO_TICKS(ADV_RETRY_MS)) {
+                last_adv_try = now;
+                advertise();
+            }
             continue;
         }
-        TickType_t now = xTaskGetTickCount();
 
         if (s_sub_result) {
             build_result(&s_tracked, buf, seq);
