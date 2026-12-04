@@ -44,6 +44,9 @@ static const char *TAG = "ble";
 #define MAP_LEN            (DAQ_BLE_MAP_AZ_BINS * DAQ_BLE_MAP_EL_BINS)
 #define MAP_CHUNK_MAX      236     /* payload per notification at MTU 247 */
 #define RESULT_TIMEOUT_MS  500     /* result older than this is reported as not valid */
+#define BLE_CONN_ITVL_MIN        9       /* x 1.25 ms = 11.25 ms (Android "high priority") */
+#define BLE_CONN_ITVL_MAX        24      /* 30 ms: below the 32 ms Result period */
+#define BLE_SUPERVISION_TIMEOUT  200     /* x 10 ms = 2 s without a packet -> link lost (phones use up to 20 s) */
 #define DIAG_PERIOD_MS     1000
 #define ATT_ERR_APP        0x80
 
@@ -421,6 +424,17 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_mtu = BLE_ATT_MTU_DFLT;
             g_daq.ble_connected = true;
             ESP_LOGI(TAG, "connected");
+            /* Short supervision timeout: with one connection allowed, a link the phone abandoned (app killed, out of
+             * range) blocks advertising until it times out, and a phone keeps an old link to a restarted device
+             * just as long (the app also reconnects after 3 s without data). The phone may answer with others. */
+            struct ble_gap_upd_params upd = {
+                .itvl_min = BLE_CONN_ITVL_MIN, .itvl_max = BLE_CONN_ITVL_MAX, .latency = 0,
+                .supervision_timeout = BLE_SUPERVISION_TIMEOUT, .min_ce_len = 0, .max_ce_len = 0,
+            };
+            int rc = ble_gap_update_params(s_conn, &upd);
+            if (rc != 0) {
+                ESP_LOGW(TAG, "connection parameter request: %d", rc);
+            }
         } else {
             advertise();
         }

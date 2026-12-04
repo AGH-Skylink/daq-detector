@@ -25,6 +25,8 @@ Changes from v2 (firmware 0.7.0): Result v2 (byte 7 of a source = track id), new
 | Advertised name | `AudioLoc-XXXX` (XXXX = last 2 bytes of the BT MAC), in the scan response |
 | Advertised UUID | service UUID (128-bit) in the advertising data; the app scans with this filter |
 | Connections | 1 |
+| Connection parameters | right after connecting the device asks for an interval of 11.25–30 ms and a **2 s supervision timeout** (the phone may choose others): a link the phone abandoned, or a phone still holding a link to a restarted device, is dropped within ~2 s instead of up to 20 s, so the device advertises again |
+| Recovery in the app (04.12.2026) | a failed attempt (e.g. GATT status 133) is retried twice after 1 s; an attempt hanging for 10 s is given up; a lost link is re-established for 60 s; no notification for 3 s while connected = link dropped and re-established (device restarted); the phone's GATT cache is cleared on every connection (reflashed firmware) |
 | MTU | the app requests 247; the firmware prefers 247. A notification is sent only if it fits (`len + 3 ≤ MTU`), so nothing is sent before the MTU exchange; Device info (73 B) is a read and works at any MTU (long read) |
 | Byte order | little-endian everywhere |
 | Pairing | none (v1) |
